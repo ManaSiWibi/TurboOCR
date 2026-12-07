@@ -229,7 +229,8 @@ std::vector<LayoutBox> PaddleLayout::collect(float score_threshold) {
     CUDA_CHECK(cudaStreamSynchronize(stream));
     return decode_v4_layout(h_v4_out0_.get(), n_rows, h_v4_out2_.get(),
                             h_v4_out3_.get(), h_v4_out4_.get(),
-                            pending_orig_h_, pending_orig_w_, score_threshold,
+                            pending_orig_h_, pending_orig_w_,
+                            std::max(score_threshold, kV4ScoreThreshold),
                             kMaxDetections);
   }
 

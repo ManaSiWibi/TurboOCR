@@ -236,7 +236,9 @@ std::vector<LayoutBox> CpuPaddleLayout::run(const cv::Mat &img,
     if (n_rows <= 0) return out;
     n_rows = std::min(n_rows, kMaxDetections);
     return decode_v4_layout(v4_dets, n_rows, v4_queries, v4_rel, v4_roor,
-                            orig_h, orig_w, score_threshold, kMaxDetections);
+                            orig_h, orig_w,
+                            std::max(score_threshold, kV4ScoreThreshold),
+                            kMaxDetections);
   }
   const float *dets = v3_dets;
   if (!dets) {

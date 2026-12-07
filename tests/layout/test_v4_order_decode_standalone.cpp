@@ -7,6 +7,7 @@
 
 #include <catch_amalgamated.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -58,4 +59,41 @@ TEST_CASE("V4 order decoder falls back to precedence without successors",
   const auto got = turbo_ocr::layout::decode_v4_read_order(
       ids, rel.data(), roor.data(), n);
   REQUIRE(got == std::vector<int>{0, 1, 2});
+}
+
+// The V4 contract keeps detections with score >= 0.5 (upstream). Callers that
+// pass V3's 0.3 default must not let 0.3-0.5 detections through.
+TEST_CASE("V4 decode drops detections below score 0.5", "[layout][v4]") {
+  // Two rows: [class, score, quad x4 (x,y pairs)]. One at 0.45, one at 0.9.
+  const float rows[] = {
+      1.0f, 0.45f, 10, 10, 50, 10, 50, 40, 10, 40,
+      2.0f, 0.90f, 60, 60, 120, 60, 120, 110, 60, 110,
+  };
+  const auto boxes = turbo_ocr::layout::decode_v4_layout(
+      rows, 2, nullptr, nullptr, nullptr, 200, 200,
+      turbo_ocr::layout::kV4ScoreThreshold, 300);
+  REQUIRE(boxes.size() == 1);
+  REQUIRE(boxes[0].class_id == 2);
+}
+
+TEST_CASE("V4 score floor overrides a lower caller threshold", "[layout][v4]") {
+  const float rows[] = {
+      1.0f, 0.45f, 10, 10, 50, 10, 50, 40, 10, 40,
+  };
+  // Caller asks for 0.3; the V4 floor still rejects 0.45.
+  const float caller = 0.3f;
+  const auto boxes = turbo_ocr::layout::decode_v4_layout(
+      rows, 1, nullptr, nullptr, nullptr, 200, 200,
+      std::max(caller, turbo_ocr::layout::kV4ScoreThreshold), 300);
+  REQUIRE(boxes.empty());
+}
+
+TEST_CASE("V4 decode drops zero-area boxes", "[layout][v4]") {
+  // Degenerate quad collapsing to a line after clipping.
+  const float rows[] = {
+      1.0f, 0.95f, 10, 10, 50, 10, 50, 10, 10, 10,
+  };
+  const auto boxes = turbo_ocr::layout::decode_v4_layout(
+      rows, 1, nullptr, nullptr, nullptr, 200, 200, 0.5f, 300);
+  REQUIRE(boxes.empty());
 }
