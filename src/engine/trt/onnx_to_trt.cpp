@@ -154,8 +154,16 @@ static bool build_engine(const std::string &onnx_path,
   }
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace_bytes);
   // Strongly-typed networks reject kFP16 — precision is fixed by the graph.
-  if (!strongly_typed)
+  // Layout can be forced to FP32 with TRT_LAYOUT_PRECISION=fp32: PP-DocLayoutV4's
+  // layer norms overflow under FP16 (reported in PR review), so FP32 is the safe
+  // choice for V4 until FP16 parity is verified. Default stays FP16 for others.
+  const char *layout_prec = std::getenv("TRT_LAYOUT_PRECISION");
+  const bool layout_fp32 =
+      type == "layout" && layout_prec && std::string(layout_prec) == "fp32";
+  if (!strongly_typed && !layout_fp32)
     config->setFlag(nvinfer1::BuilderFlag::kFP16);
+  if (layout_fp32)
+    std::cout << "[TRT] layout precision: FP32 (TRT_LAYOUT_PRECISION=fp32)\n";
   // TRT_OPT_LEVEL: 0..5, default 5. Lower trades runtime perf for build time.
   const int opt_level = detail::read_trt_opt_level();
   config->setBuilderOptimizationLevel(opt_level);
