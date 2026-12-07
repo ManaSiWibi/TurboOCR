@@ -91,12 +91,15 @@ std::string get_cached_engine_path(const std::string &onnx_path,
   // Adding a NEW model type (e.g. "layout") does NOT require a bump because
   // the cache key includes `type` — new types live in their own hash space.
   // 2026-04-26: bumped because the det profile MAX now tracks DET_MAX_SIDE.
+  // 2026-07-07: layout precision policy changed — PP-DocLayoutV4 is forced to
+  // FP32 (FP16 emits spurious boxes). Bump so any FP16 V4 engine in a cache is
+  // never reloaded. V3 rebuilds once as a side effect of the same bump.
   // 2026-06-15: v5->v6 det/rec swap — v5 engines are not reusable; bump
   // invalidates them belt-and-suspenders over the path+size+mtime key.
   // The det profile MAX follows the per-model effective max-side (default
   // 1280); the `:dms` suffix below separates engines built at different
   // effective max-sides by hash, so a max-side change needs no bump.
-  static constexpr int kProfileVersion = 20260615;
+  static constexpr int kProfileVersion = 20260707;
 
   auto key = "v" + std::to_string(kProfileVersion) + ":" + type + ":" +
       onnx_path + ":" + std::to_string(onnx_size) + ":" +

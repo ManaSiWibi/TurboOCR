@@ -154,16 +154,20 @@ static bool build_engine(const std::string &onnx_path,
   }
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace_bytes);
   // Strongly-typed networks reject kFP16 — precision is fixed by the graph.
-  // Layout can be forced to FP32 with TRT_LAYOUT_PRECISION=fp32: PP-DocLayoutV4's
-  // layer norms overflow under FP16 (reported in PR review), so FP32 is the safe
-  // choice for V4 until FP16 parity is verified. Default stays FP16 for others.
-  const char *layout_prec = std::getenv("TRT_LAYOUT_PRECISION");
-  const bool layout_fp32 =
-      type == "layout" && layout_prec && std::string(layout_prec) == "fp32";
-  if (!strongly_typed && !layout_fp32)
+  //
+  // PP-DocLayoutV4 (the six-output contract) must run in FP32. Under FP16 its
+  // layer norms overflow and the decoder emits ~108 spurious boxes per page on
+  // top of the real ones (verified against the CPU ONNX reference, PR #40
+  // review). The contract is read from the parsed network — six outputs means
+  // V4 — not from the filename, so a renamed or copied V4 graph is still caught.
+  // V3 (single output) keeps the FP16 default.
+  const bool is_v4_layout =
+      type == "layout" && network->getNbOutputs() == 6;
+  if (is_v4_layout) {
+    std::cout << "[TRT] PP-DocLayoutV4 contract: forcing FP32 (no kFP16)\n";
+  } else if (!strongly_typed) {
     config->setFlag(nvinfer1::BuilderFlag::kFP16);
-  if (layout_fp32)
-    std::cout << "[TRT] layout precision: FP32 (TRT_LAYOUT_PRECISION=fp32)\n";
+  }
   // TRT_OPT_LEVEL: 0..5, default 5. Lower trades runtime perf for build time.
   const int opt_level = detail::read_trt_opt_level();
   config->setBuilderOptimizationLevel(opt_level);
