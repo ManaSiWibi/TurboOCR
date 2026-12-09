@@ -42,7 +42,6 @@ services:
       MAX_BODY_MB: "512"
       # V4 is always built FP32 by onnx_to_trt.cpp; this only selects the model.
       LAYOUT_ONNX: /models/layout_v4.onnx
-      LAYOUT_ENGINE_CACHE_NAMESPACE: layout-v4-candidate
     shm_size: "2g"
     volumes:
       - turboocr-v4-trt-cache:/home/ocr/.cache/turbo-ocr
