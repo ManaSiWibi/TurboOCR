@@ -1,5 +1,20 @@
-# PP-DocLayoutV4 candidate image overlay
-# Build from the isolated source clone; production /home/xx/apps/turboocr is untouched.
+# PP-DocLayoutV4 candidate image overlay.
+#
+# Build and run from the REPOSITORY ROOT:
+#
+#   TURBOOCR_V4_ONNX=/path/to/PP-DocLayoutV4.onnx \
+#     docker compose -f docker-compose.v4.yml --profile v4 up -d --build
+#
+# Two things are easy to get wrong here:
+#  - the service lives under `profiles: [v4]`, so `--profile v4` is required;
+#    without it compose renders an empty project and silently does nothing.
+#  - the entrypoint fails fast when LAYOUT_ONNX is missing, and the cache
+#    volume does not contain the V4 export, so TURBOOCR_V4_ONNX must point at
+#    a real PP-DocLayoutV4 ONNX file (SHA-256
+#    88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a).
+#
+# Production /home/xx/apps/turboocr is untouched: separate container name,
+# host ports, and trt-cache volume.
 services:
   turboocr-v4-candidate:
     build:
@@ -13,7 +28,11 @@ services:
       - "18020:8000"
       - "18021:50051"
     environment:
-      OCR_MODEL: medium
+      # `tiny`, not `medium`: the V4 FP32 layout context alone needs ~1.4 GB of
+      # scratch, and medium det/rec already hold ~2.8 GB. On a 6 GiB card that
+      # OOMs at startup ("Failed to load layout model for pipeline 0"). Raise
+      # this only on a GPU with more headroom.
+      OCR_MODEL: tiny
       DET_MAX_SIDE: "960"
       DET_OPT_BATCH: "1"
       PIPELINE_POOL_SIZE: "1"
@@ -21,11 +40,15 @@ services:
       TRT_OPT_LEVEL: "3"
       TURBO_OCR_CUDA_GRAPHS: "0"
       MAX_BODY_MB: "512"
-      LAYOUT_ONNX: /home/ocr/.cache/turbo-ocr/models/layout_v4.onnx
+      # V4 is always built FP32 by onnx_to_trt.cpp; this only selects the model.
+      LAYOUT_ONNX: /models/layout_v4.onnx
       LAYOUT_ENGINE_CACHE_NAMESPACE: layout-v4-candidate
     shm_size: "2g"
     volumes:
       - turboocr-v4-trt-cache:/home/ocr/.cache/turbo-ocr
+      # Override with TURBOOCR_V4_ONNX. The default is a hint, not a bundled
+      # model: models/ is gitignored, so a fresh clone must set the variable.
+      - ${TURBOOCR_V4_ONNX:-./models/layout_v4.onnx}:/models/layout_v4.onnx:ro
     deploy:
       resources:
         reservations:
