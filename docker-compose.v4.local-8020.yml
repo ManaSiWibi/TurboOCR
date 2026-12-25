@@ -1,6 +1,0 @@
-    restart: unless-stopped
-    environment:
-      # Carry the production site's long-document knobs: the V4 compose file
-      # leaves them at the 2000-page / 120 s defaults.
-      MAX_PDF_PAGES: "10000"
-      IDLE_CONNECTION_TIMEOUT_S: "86400"
