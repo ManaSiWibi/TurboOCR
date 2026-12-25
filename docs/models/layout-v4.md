@@ -70,9 +70,21 @@ the GPU (`PaddleLayout`) and CPU (`CpuPaddleLayout`) adapters.
 
 ## Preprocessing
 
-V4 consumes **RGB**; the V3 export consumes BGR. `cuda_fused_resize_normalize_layout_rgb`
-(and the matching OpenCV branch on the CPU path) keep the two contracts
-separate, so the V3 path stays byte-identical to what previous releases shipped.
+V4 consumes **RGB** and bicubic Resize (`inference.yml` `interp: 2`), matching
+PaddleX/HuggingFace; the V3 export keeps its historical BGR bilinear path.
+`cuda_fused_resize_normalize_layout_rgb` (and the matching OpenCV branch on the
+CPU path) keep the two contracts separate, so V3 stays byte-identical to what
+previous releases shipped.
+
+## `vertical_text` orientation guard
+
+PP-DocLayoutV4 over-labels horizontally set scanned text as `vertical_text`
+(the official model does the same on old newspaper scans). Both layout
+adapters run the light post-decode guard in `layout_text_orientation.h`: a
+`vertical_text` box is relabelled `text` when its AABB is at least as wide as
+tall, or when the Otsu-binarised ROI's row-wise ink profile varies more than
+its column-wise profile (horizontal line structure). Genuine vertical columns
+score negative and keep `vertical_text`.
 
 ## Verification status
 
@@ -96,3 +108,7 @@ is fetched at build time, and `models/` is ignored.
   misdetected. The check is structural; it is not a name or metadata match.
 - Class ids are unchanged between V3 and V4, so router destinations and the
   table/formula dispatch tables need no edit.
+- The `vertical_text` guard is a shape/profile heuristic, not a classifier: a
+  genuinely vertical region whose AABB happens to be wider than tall would be
+  relabelled `text`. Vertical CJK columns are taller than wide, so this only
+  affects unusual multi-column blocks.

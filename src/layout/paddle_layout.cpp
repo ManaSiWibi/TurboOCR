@@ -1,15 +1,18 @@
 #include "turbo_ocr/layout/paddle_layout.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <cuda_runtime.h>
 
 #include "turbo_ocr/common/cuda/cuda_check.h"
 #include "turbo_ocr/kernels/kernels.h"
 #include "turbo_ocr/layout/layout_postfilter.h"
+#include "turbo_ocr/layout/layout_text_orientation.h"
 #include "turbo_ocr/layout/order/v4_order_decode.h"
 
 namespace turbo_ocr::layout {
@@ -151,12 +154,14 @@ bool PaddleLayout::enqueue(const GpuImage &gpu_img, int orig_h, int orig_w,
   // treats a null pending_stream_ as "the last enqueue failed" and bails,
   // rather than draining a stream and decoding a stale buffer.
   pending_stream_ = nullptr;
+  pending_gpu_img_ = {};
   pending_orig_h_ = orig_h;
   pending_orig_w_ = orig_w;
   if (!engine_) return false;
 
-  // 1. Preprocess: V4's inference.yml is BGR -> RGB, /255, CHW. V3 keeps
-  // its historical BGR path for byte compatibility.
+  // 1. Preprocess: V4's inference.yml is BGR -> RGB, /255, CHW with bicubic
+  // Resize (interp: 2). V3 keeps its historical BGR bilinear path for byte
+  // compatibility.
   if (contract_ == Contract::V4) {
     kernels::cuda_fused_resize_normalize_layout_rgb(
         gpu_img, d_image_.get(), kInputSize, kInputSize, stream);
@@ -198,7 +203,44 @@ bool PaddleLayout::enqueue(const GpuImage &gpu_img, int orig_h, int orig_w,
   //    shapes. The copies collect() issues on this same stream are ordered
   //    after the execute above, so a single stream sync there suffices.
   pending_stream_ = stream;
+  pending_gpu_img_ = gpu_img;
   return true;
+}
+
+void PaddleLayout::relabel_vertical_text_from_device_(
+    std::vector<LayoutBox> &boxes) {
+  const GpuImage &img = pending_gpu_img_;
+  if (img.empty()) return;
+  const int page_w = img.cols;
+  const int page_h = img.rows;
+  const size_t step = img.step;
+  for (auto &lb : boxes) {
+    if (lb.class_id != kVerticalTextClassId) continue;
+    const int x0 = std::clamp(lb.box[0][0], 0, page_w);
+    const int y0 = std::clamp(lb.box[0][1], 0, page_h);
+    const int x1 = std::clamp(lb.box[2][0], 0, page_w);
+    const int y1 = std::clamp(lb.box[2][1], 0, page_h);
+    const int w = x1 - x0;
+    const int h = y1 - y0;
+    if (w <= 0 || h <= 0) continue;
+    if (w >= h) {
+      lb.class_id = kTextClassId;
+      continue;
+    }
+    std::vector<uint8_t> roi(static_cast<size_t>(w) * h * 3);
+    const uint8_t *src = static_cast<const uint8_t *>(img.data) +
+                         static_cast<size_t>(y0) * step +
+                         static_cast<size_t>(x0) * 3;
+    if (cudaMemcpy2D(roi.data(), static_cast<size_t>(w) * 3, src, step,
+                     static_cast<size_t>(w) * 3, static_cast<size_t>(h),
+                     cudaMemcpyDeviceToHost) != cudaSuccess) {
+      (void)cudaGetLastError();
+      continue;
+    }
+    if (horizontal_text_profile_score(roi.data(), w, h, w * 3, 3) >=
+        kHorizontalTextProfileThreshold)
+      lb.class_id = kTextClassId;
+  }
 }
 
 std::vector<LayoutBox> PaddleLayout::collect(float score_threshold) {
@@ -227,11 +269,13 @@ std::vector<LayoutBox> PaddleLayout::collect(float score_threshold) {
     CUDA_CHECK(cudaMemcpyAsync(h_v4_out5_.get(), d_v4_out5_.get(),
                                sizeof(float) * 5, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaStreamSynchronize(stream));
-    return decode_v4_layout(h_v4_out0_.get(), n_rows, h_v4_out2_.get(),
-                            h_v4_out3_.get(), h_v4_out4_.get(),
-                            pending_orig_h_, pending_orig_w_,
-                            std::max(score_threshold, kV4ScoreThreshold),
-                            kMaxDetections);
+    out = decode_v4_layout(h_v4_out0_.get(), n_rows, h_v4_out2_.get(),
+                           h_v4_out3_.get(), h_v4_out4_.get(),
+                           pending_orig_h_, pending_orig_w_,
+                           std::max(score_threshold, kV4ScoreThreshold),
+                           kMaxDetections);
+    relabel_vertical_text_from_device_(out);
+    return out;
   }
 
   CUDA_CHECK(cudaMemcpyAsync(h_out1_.get(), d_out1_.get(), sizeof(int32_t),
@@ -262,6 +306,8 @@ std::vector<LayoutBox> PaddleLayout::collect(float score_threshold) {
     lb.box[2] = {x1, y1}; lb.box[3] = {x0, y1};
     out.push_back(lb);
   }
-  return postfilter_layout_boxes(std::move(out), orig_h, orig_w);
+  out = postfilter_layout_boxes(std::move(out), orig_h, orig_w);
+  relabel_vertical_text_from_device_(out);
+  return out;
 }
 } // namespace turbo_ocr::layout

@@ -11,6 +11,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "turbo_ocr/layout/layout_postfilter.h"
+#include "turbo_ocr/layout/layout_text_orientation.h"
 #include "turbo_ocr/layout/order/v4_order_decode.h"
 
 namespace turbo_ocr::layout {
@@ -170,8 +171,13 @@ std::vector<LayoutBox> CpuPaddleLayout::run(const cv::Mat &img,
   const int orig_w = img.cols;
 
   // 1. Preprocess: resize to 800x800, normalize to [0,1], CHW. V4's
-  // inference.yml uses RGB; V3 retains historical BGR ordering.
-  cv::resize(img, im.resized, cv::Size(kInputSize, kInputSize));
+  // inference.yml uses RGB and bicubic Resize (interp: 2); V3 retains its
+  // historical BGR + bilinear ordering.
+  if (im.is_v4)
+    cv::resize(img, im.resized, cv::Size(kInputSize, kInputSize), 0, 0,
+               cv::INTER_CUBIC);
+  else
+    cv::resize(img, im.resized, cv::Size(kInputSize, kInputSize));
 
   constexpr int plane = kInputSize * kInputSize;
   cv::split(im.resized, im.bgr);
@@ -235,48 +241,56 @@ std::vector<LayoutBox> CpuPaddleLayout::run(const cv::Mat &img,
   if (v4_dets) {
     if (n_rows <= 0) return out;
     n_rows = std::min(n_rows, kMaxDetections);
-    return decode_v4_layout(v4_dets, n_rows, v4_queries, v4_rel, v4_roor,
-                            orig_h, orig_w,
-                            std::max(score_threshold, kV4ScoreThreshold),
-                            kMaxDetections);
+    out = decode_v4_layout(v4_dets, n_rows, v4_queries, v4_rel, v4_roor,
+                           orig_h, orig_w,
+                           std::max(score_threshold, kV4ScoreThreshold),
+                           kMaxDetections);
+  } else {
+    const float *dets = v3_dets;
+    if (!dets) {
+      std::cerr << "[cpu_layout] model produced no (N,7) or (N,10) detection output; returning empty layout\n";
+      return out;
+    }
+    if (n_rows <= 0) return out;
+    n_rows = std::min(n_rows, kMaxDetections);
+
+    // 5. Decode detections.
+    out.reserve(static_cast<size_t>(n_rows));
+    for (int i = 0; i < n_rows; ++i) {
+      const float *row = dets + i * 7;
+      const float score = row[1];
+      if (score < score_threshold) continue;
+
+      const int cls = static_cast<int>(row[0]);
+      if (cls < 0 || cls >= static_cast<int>(kLayoutLabels.size())) continue;
+
+      const int x0 = std::clamp(static_cast<int>(row[2]), 0, orig_w - 1);
+      const int y0 = std::clamp(static_cast<int>(row[3]), 0, orig_h - 1);
+      const int x1 = std::clamp(static_cast<int>(row[4]), 0, orig_w - 1);
+      const int y1 = std::clamp(static_cast<int>(row[5]), 0, orig_h - 1);
+      if (x1 <= x0 || y1 <= y0) continue;
+
+      LayoutBox lb;
+      lb.class_id = cls;
+      lb.score = score;
+      lb.read_order = static_cast<int>(row[6]);
+      lb.box[0] = {x0, y0};
+      lb.box[1] = {x1, y0};
+      lb.box[2] = {x1, y1};
+      lb.box[3] = {x0, y1};
+      out.push_back(lb);
+    }
+
+    // 6. Shared NMS + LAYOUT_MERGE_MODE reconciliation.
+    out = postfilter_layout_boxes(std::move(out), orig_h, orig_w);
   }
-  const float *dets = v3_dets;
-  if (!dets) {
-    std::cerr << "[cpu_layout] model produced no (N,7) or (N,10) detection output; returning empty layout\n";
-    return out;
-  }
-  if (n_rows <= 0) return out;
-  n_rows = std::min(n_rows, kMaxDetections);
 
-  // 5. Decode detections.
-  out.reserve(static_cast<size_t>(n_rows));
-  for (int i = 0; i < n_rows; ++i) {
-    const float *row = dets + i * 7;
-    const float score = row[1];
-    if (score < score_threshold) continue;
-
-    const int cls = static_cast<int>(row[0]);
-    if (cls < 0 || cls >= static_cast<int>(kLayoutLabels.size())) continue;
-
-    const int x0 = std::clamp(static_cast<int>(row[2]), 0, orig_w - 1);
-    const int y0 = std::clamp(static_cast<int>(row[3]), 0, orig_h - 1);
-    const int x1 = std::clamp(static_cast<int>(row[4]), 0, orig_w - 1);
-    const int y1 = std::clamp(static_cast<int>(row[5]), 0, orig_h - 1);
-    if (x1 <= x0 || y1 <= y0) continue;
-
-    LayoutBox lb;
-    lb.class_id = cls;
-    lb.score = score;
-    lb.read_order = static_cast<int>(row[6]);
-    lb.box[0] = {x0, y0};
-    lb.box[1] = {x1, y0};
-    lb.box[2] = {x1, y1};
-    lb.box[3] = {x0, y1};
-    out.push_back(lb);
-  }
-
-  // 6. Shared NMS + LAYOUT_MERGE_MODE reconciliation.
-  return postfilter_layout_boxes(std::move(out), orig_h, orig_w);
+  // V4 over-labels horizontal scanned text as vertical_text; undo that when
+  // the box geometry or pixel profile proves the text is horizontal.
+  if (img.depth() == CV_8U && (img.channels() == 1 || img.channels() == 3))
+    relabel_horizontal_vertical_text(out, img.data, img.cols, img.rows,
+                                     static_cast<int>(img.step), img.channels());
+  return out;
 }
 
 } // namespace turbo_ocr::layout

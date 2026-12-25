@@ -75,6 +75,9 @@ private:
   int pending_orig_h_ = 0;
   int pending_orig_w_ = 0;
   cudaStream_t pending_stream_ = nullptr;
+  // Non-owning view of the device image handed to enqueue(); collect() reads
+  // small ROIs back from it to settle vertical_text orientation.
+  GpuImage pending_gpu_img_;
 
   // Device buffers sized for batch=1 inference.
   CudaPtr<float>   d_image_;          // [1, 3, 800, 800]
@@ -125,6 +128,7 @@ private:
 
   [[nodiscard]] bool init_buffers();
   [[nodiscard]] bool discover_tensor_names();
+  void relabel_vertical_text_from_device_(std::vector<LayoutBox> &boxes);
 };
 
 } // namespace turbo_ocr::layout

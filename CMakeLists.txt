@@ -297,6 +297,7 @@ add_executable(turbo_ocr_tests
     tests/layout/test_reading_order_buckets.cpp
     tests/layout/test_v4_order_decode_standalone.cpp
     tests/layout/test_layout_postfilter.cpp
+    tests/layout/test_layout_orientation.cpp
     tests/layout/test_layout_blocks.cpp
     tests/layout/test_blocks_aggregate.cpp
     tests/common/test_logger_ratelimit.cpp

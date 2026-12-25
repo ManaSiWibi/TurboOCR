@@ -121,6 +121,52 @@ void cuda_fused_resize_normalize_layout(const GpuImage &src, float *dst_chw,
   CUDA_CHECK(cudaGetLastError());
 }
 
+// OpenCV INTER_CUBIC cubic-convolution kernel (a = -0.75).
+__device__ __forceinline__ float cubic_weight(float x) {
+  constexpr float A = -0.75f;
+  const float ax = fabsf(x);
+  if (ax <= 1.0f)
+    return ((A + 2.0f) * ax - (A + 3.0f)) * ax * ax + 1.0f;
+  if (ax < 2.0f)
+    return ((A * ax - 5.0f * A) * ax + 8.0f * A) * ax - 4.0f * A;
+  return 0.0f;
+}
+
+// Bicubic sample matching cv::resize(..., INTER_CUBIC) for 8-bit BGR images:
+// half-pixel source mapping, 4x4 neighbourhood with edge replication.
+__device__ __forceinline__ float3 bicubic_sample_bgr(
+    const unsigned char *src, int src_h, int src_w, int src_step,
+    float scale_x, float scale_y, int dx, int dy) {
+  const float sx = (dx + 0.5f) * scale_x - 0.5f;
+  const float sy = (dy + 0.5f) * scale_y - 0.5f;
+  const int ix = (int)floorf(sx);
+  const int iy = (int)floorf(sy);
+  const float fx = sx - ix;
+  const float fy = sy - iy;
+  float wx[4], wy[4];
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    wx[i] = cubic_weight(fx - static_cast<float>(i - 1));
+    wy[i] = cubic_weight(fy - static_cast<float>(i - 1));
+  }
+  float3 sum = make_float3(0.0f, 0.0f, 0.0f);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int y = max(0, min(iy + j - 1, src_h - 1));
+    const unsigned char *row = src + y * src_step;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const int x = max(0, min(ix + i - 1, src_w - 1));
+      const uchar3 p = ldg_uchar3(row, x);
+      const float w = wx[i] * wy[j];
+      sum.x += w * p.x;
+      sum.y += w * p.y;
+      sum.z += w * p.z;
+    }
+  }
+  return sum;
+}
+
 __global__ __launch_bounds__(256)
 void fused_resize_normalize_chw_rgb_kernel(
     const uchar3 * __restrict__ src, int src_h, int src_w, int src_step,
@@ -129,14 +175,18 @@ void fused_resize_normalize_chw_rgb_kernel(
   int dx = blockIdx.x * blockDim.x + threadIdx.x;
   int dy = blockIdx.y * blockDim.y + threadIdx.y;
   if (dx >= dst_w || dy >= dst_h) return;
-  float3 bgr = bilinear_sample_bgr((const unsigned char *)src, src_h, src_w,
-                                    src_step, scale_x, scale_y, dx, dy);
+  float3 bgr = bicubic_sample_bgr((const unsigned char *)src, src_h, src_w,
+                                  src_step, scale_x, scale_y, dx, dy);
   int idx = dy * dst_w + dx;
   int plane = dst_h * dst_w;
-  // V4's inference.yml says BGR -> RGB, /255, CHW.
-  dst_chw[0 * plane + idx] = bgr.z * (1.0f / 255.0f);
-  dst_chw[1 * plane + idx] = bgr.y * (1.0f / 255.0f);
-  dst_chw[2 * plane + idx] = bgr.x * (1.0f / 255.0f);
+  // V4's inference.yml uses bicubic Resize (interp: 2), BGR -> RGB, /255, CHW.
+  // Clamp and round like cv2.resize's uint8 output before the /255 scale.
+  const float r = rintf(fminf(fmaxf(bgr.z, 0.0f), 255.0f));
+  const float g = rintf(fminf(fmaxf(bgr.y, 0.0f), 255.0f));
+  const float b = rintf(fminf(fmaxf(bgr.x, 0.0f), 255.0f));
+  dst_chw[0 * plane + idx] = r * (1.0f / 255.0f);
+  dst_chw[1 * plane + idx] = g * (1.0f / 255.0f);
+  dst_chw[2 * plane + idx] = b * (1.0f / 255.0f);
 }
 
 void cuda_fused_resize_normalize_layout_rgb(const GpuImage &src,

@@ -42,9 +42,10 @@ void cuda_fused_resize_normalize_layout(const GpuImage &src, float *dst_chw,
                                          int dst_w, int dst_h,
                                          cudaStream_t stream = 0);
 
-// PP-DocLayoutV4 uses RGB channel order while the legacy V3 layout export
-// consumes BGR. Keep this separate from the V3 function so the old model's
-// numerical contract remains unchanged.
+// PP-DocLayoutV4 uses RGB channel order and bicubic Resize (inference.yml
+// interp: 2) while the legacy V3 layout export consumes BGR bilinear. Keep
+// this separate from the V3 function so the old model's numerical contract
+// remains unchanged.
 void cuda_fused_resize_normalize_layout_rgb(const GpuImage &src,
                                             float *dst_chw,
                                             int dst_w, int dst_h,
