@@ -22,6 +22,7 @@
 
 #include "pdf_renderer_internal.h"
 #include "turbo_ocr/common/errors.h"
+#include "turbo_ocr/common/log/logger.h"
 
 using namespace turbo_ocr::render;
 using turbo_ocr::render::pdfrdetail::kMaxDaemonPages;
@@ -70,6 +71,63 @@ std::string make_temp_dir() {
 }
 
 // RAII guard for temp file/directory cleanup.
+// remove_all can race a worker that still creates/unlinks entries in the same
+// directory; retry a few times before giving up.
+void remove_tree_retry(const std::string &path) noexcept {
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    std::error_code rm_ec;
+    std::filesystem::remove_all(path, rm_ec);
+    std::error_code exists_ec;
+    if (!std::filesystem::exists(path, exists_ec) || exists_ec) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  std::error_code exists_ec;
+  if (std::filesystem::exists(path, exists_ec))
+    TOCR_LOG_WARN("PDF temp cleanup failed", "path", std::string_view(path));
+}
+
+// Startup/render-time sweep for render scratch left behind by a crashed,
+// abandoned or failed job: ocr_out_* dirs (mtime tracks progress, 15 min) and
+// ocr_pdf_* temp PDFs (written once, 60 min). Never touches fresh entries.
+void sweep_stale_temp_entries_once() {
+  const auto now = std::filesystem::file_time_type::clock::now();
+  const auto sweep = [&](const char *dir, const std::string &prefix,
+                         int min_age_s) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+         it.increment(ec)) {
+      const auto name = it->path().filename().string();
+      if (!name.starts_with(prefix)) continue;
+      std::error_code st_ec;
+      const auto mtime = std::filesystem::last_write_time(it->path(), st_ec);
+      if (st_ec) continue;
+      const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+          now - mtime).count();
+      if (age < min_age_s) continue;
+      std::error_code rm_ec;
+      const bool is_dir = it->is_directory(st_ec);
+      const uintmax_t n = is_dir ? std::filesystem::remove_all(it->path(), rm_ec)
+                                 : std::filesystem::remove(it->path(), rm_ec);
+      if (!rm_ec)
+        TOCR_LOG_INFO("Removed stale PDF temp", "path", it->path().string(),
+                      "age_s", age, "entries", static_cast<long long>(n));
+    }
+  };
+  sweep("/tmp", "ocr_out_", 15 * 60);
+  sweep("/tmp", "ocr_pdf_", 60 * 60);
+  sweep("/dev/shm", "ocr_pdf_", 60 * 60);
+}
+
+void sweep_stale_temp_entries_throttled() {
+  static std::atomic<long long> last_ms{0};
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  long long prev = last_ms.load(std::memory_order_relaxed);
+  if (now_ms - prev < 60'000) return;
+  if (!last_ms.compare_exchange_strong(prev, now_ms)) return;
+  sweep_stale_temp_entries_once();
+}
+
 struct TempGuard {
   std::string path;
   bool is_dir;
@@ -79,7 +137,7 @@ struct TempGuard {
     // Best-effort cleanup from a noexcept destructor: a failed unlink/remove
     // only leaks a temp file the OS reclaims, and we must not throw here.
     try {
-      if (is_dir) std::filesystem::remove_all(path);
+      if (is_dir) remove_tree_retry(path);
       else unlink(path.c_str());
     } catch (...) { /* noexcept dtor: leaked temp is reclaimed by the OS */ }
   }
@@ -92,6 +150,7 @@ struct TempGuard {
 
 std::vector<cv::Mat> PdfRenderer::render(const uint8_t *data, size_t len,
                                          int dpi) {
+  sweep_stale_temp_entries_throttled();
   TempGuard tmpfile(write_temp_pdf(data, len), false);
   TempGuard tmpdir(make_temp_dir(), true);
   std::string pattern = std::format("{}/p_%04d.ppm", tmpdir.path);
@@ -143,12 +202,8 @@ std::vector<cv::Mat> PdfRenderer::render(const uint8_t *data, size_t len,
 // finish decoding, otherwise workers will try to open a file that's been
 // unlinked under them.
 void PdfRenderer::StreamHandle::cleanup() noexcept {
-  // Best-effort cleanup from a noexcept path: a failed unlink/remove only
-  // leaks a temp file the OS reclaims later, and we must not throw here.
-  try {
-    if (!pdf_tmpfile.empty()) ::unlink(pdf_tmpfile.c_str());
-    if (!ppm_tmpdir.empty())  std::filesystem::remove_all(ppm_tmpdir);
-  } catch (...) { /* noexcept cleanup: leaked temp is reclaimed by the OS */ }
+  if (!pdf_tmpfile.empty()) ::unlink(pdf_tmpfile.c_str());
+  if (!ppm_tmpdir.empty()) remove_tree_retry(ppm_tmpdir);
   pdf_tmpfile.clear();
   ppm_tmpdir.clear();
   num_pages = 0;
@@ -176,6 +231,7 @@ void PdfRenderer::StreamHandle::cleanup() noexcept {
 PdfRenderer::StreamHandle
 PdfRenderer::render_streamed(const uint8_t *data, size_t len, int dpi,
                              PageCallback on_page) {
+  sweep_stale_temp_entries_throttled();
   TempGuard tmpfile(write_temp_pdf(data, len), false);
   TempGuard tmpdir(make_temp_dir(), true);
   std::string pattern = std::format("{}/p_%04d.ppm", tmpdir.path);

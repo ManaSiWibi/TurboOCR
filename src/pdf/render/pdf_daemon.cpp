@@ -202,6 +202,10 @@ void PdfRenderer::spawn_daemon(Daemon &d) {
     // (CLOEXEC) fds — our unused pipe ends and every sibling's pipe fd — are
     // closed automatically by execl(). No manual cross-daemon close loop, so
     // nothing here touches another daemon's FILE* (race-free vs respawn).
+    // Own process group: the RENDER path forks page workers from this daemon,
+    // so killing the group (-pid) on respawn/shutdown also kills workers that
+    // would otherwise keep writing PPMs into a temp dir already being removed.
+    (void)::setpgid(0, 0);
     if (dup2(in_pipe[0], STDIN_FILENO) < 0) _exit(127);
     if (dup2(out_pipe[1], STDOUT_FILENO) < 0) _exit(127);
     execl(binary_path_.c_str(), binary_path_.c_str(), "--daemon", nullptr);
@@ -229,6 +233,7 @@ bool PdfRenderer::respawn_daemon(Daemon &d) {
     // The dead child may be a zombie (exited) or still dying (e.g. crashing
     // mid-write). Don't block shutdown-style: try non-blocking, then SIGKILL.
     if (waitpid(d.pid, nullptr, WNOHANG) == 0) {
+      (void)::kill(-d.pid, SIGKILL);
       kill(d.pid, SIGKILL);
       waitpid(d.pid, nullptr, 0);
     }
@@ -285,6 +290,7 @@ PdfRenderer::~PdfRenderer() noexcept {
     if (d.pid > 0) {
       // Wait briefly, then force-kill to avoid hanging on shutdown
       if (waitpid(d.pid, nullptr, WNOHANG) == 0) {
+        (void)::kill(-d.pid, SIGKILL);
         kill(d.pid, SIGKILL);
         waitpid(d.pid, nullptr, 0);
       }

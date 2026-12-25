@@ -79,8 +79,10 @@ void store_geometric_structure_page(PdfPageSink &sink, int page_idx,
 void ocr_single_page(GpuPipelineEntry &e, PdfPageSink &sink,
                             bool layout_enabled, bool want_reading_order,
                             int page_idx, const std::string &path) {
+  if (sink.cancelled.load(std::memory_order_relaxed)) return;
   cv::Mat img = render::PdfRenderer::decode_ppm(path);
   if (img.empty()) {
+    if (sink.cancelled.load(std::memory_order_relaxed)) return;
     TOCR_LOG_ERROR("Failed to decode PPM for page",
                    "route", "/ocr/pdf", "page", page_idx);
     sink.decode_failures.fetch_add(1, std::memory_order_relaxed);
@@ -316,6 +318,17 @@ struct PageSlotRelease {
 
   std::vector<int> dropped;
   auto stream_handle = std::make_shared<render::PdfRenderer::StreamHandle>();
+  // Release the temp PDF and PPM dir as soon as the job ends, however it ends
+  // (ok, timeout, error). Abandoned page tasks may still hold the handle via
+  // the queue; they see `cancelled` and return before touching a removed dir.
+  struct TempCleanup {
+    std::shared_ptr<detail::PdfPageSink> sink;
+    std::shared_ptr<render::PdfRenderer::StreamHandle> handle;
+    ~TempCleanup() {
+      if (sink) sink->cancelled.store(true, std::memory_order_relaxed);
+      if (handle) handle->cleanup_now();
+    }
+  } temp_cleanup{sink, stream_handle};
 
   std::mutex futures_mutex;
   std::vector<std::future<void>> page_futures;

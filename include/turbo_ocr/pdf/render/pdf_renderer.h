@@ -57,6 +57,9 @@ public:
     StreamHandle(const StreamHandle &) = delete;
     StreamHandle &operator=(const StreamHandle &) = delete;
     ~StreamHandle() noexcept { cleanup(); }
+    /// Remove the temp PDF and PPM directory now, even while other owners still
+    /// hold a shared_ptr to this handle. Idempotent and noexcept.
+    void cleanup_now() noexcept { cleanup(); }
 
    private:
     void cleanup() noexcept;

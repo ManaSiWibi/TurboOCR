@@ -77,6 +77,10 @@ struct PdfPageSink {
   bool want_formulas = false;
   bool want_text = true;
   bool want_words = false;
+  // Set when the job has finished/timed out and its temp dir is being removed:
+  // queued page tasks that have not started yet must skip instead of decoding a
+  // PPM that may already be gone.
+  std::atomic<bool> cancelled{false};
   // Rendered pages whose PPM could not be read back (a server-side fault).
   std::atomic<int> decode_failures{0};
   // Pages whose OCR/inference threw — counted by the true page count (the whole
