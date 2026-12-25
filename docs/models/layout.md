@@ -48,7 +48,7 @@ zero wall-clock to the text-only invariant.
 | Max queries | `kMaxDetections = 300` ([`paddle_layout.h:60`](https://github.com/aiptimizer/TurboOCR/blob/main/include/turbo_ocr/layout/paddle_layout.h)) |
 | Score threshold | caller-supplied; default `0.3` ([`paddle_layout.h:55`](https://github.com/aiptimizer/TurboOCR/blob/main/include/turbo_ocr/layout/paddle_layout.h)) |
 | Post-decode NMS | same-class IoU `0.6`, cross-class IoU `0.98`, containment-drop ≥ 0.8 ([`paddle_layout.cpp:254-296`](https://github.com/aiptimizer/TurboOCR/blob/main/src/layout/paddle_layout.cpp)) |
-| Large-image filter | drops class 14 ("image") covering >82% of portrait pages, >93% of landscape ([`paddle_layout.cpp:299-307`](https://github.com/aiptimizer/TurboOCR/blob/main/src/layout/paddle_layout.cpp)) |
+| Full-page `image` | kept (class 14 is not dropped by area) — a full-bleed photo is content and must survive for image extraction |
 
 The unused `(N, 200, 200)` mask tensor still has to own a device buffer
 (`d_out2_`) — TRT requires a valid address for every output. The comment at
@@ -84,9 +84,11 @@ mirroring PaddleX's fallback so every result still points into the layout array.
 
 The shared post-decode cleanup
 ([`layout_postfilter.h:38-129`](https://github.com/aiptimizer/TurboOCR/blob/main/include/turbo_ocr/layout/layout_postfilter.h))
-runs NMS, the oversized-`image` drop, then reconciles nested boxes according to
-the `LAYOUT_MERGE_MODE` env var (default `all`). A box A is "inside" B when
-≥ 90% of A's area overlaps B.
+runs NMS, then reconciles nested boxes according to the `LAYOUT_MERGE_MODE`
+env var (default `all`). A box A is "inside" B when ≥ 90% of A's area overlaps
+B. Full-page `image` detections are never dropped by area: on a full-bleed page
+that box is the content (previously a >82% portrait / >93% landscape filter
+removed it).
 
 | Mode | Behavior |
 | --- | --- |

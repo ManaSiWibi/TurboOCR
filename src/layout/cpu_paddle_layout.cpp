@@ -275,7 +275,7 @@ std::vector<LayoutBox> CpuPaddleLayout::run(const cv::Mat &img,
     out.push_back(lb);
   }
 
-  // 6. Shared NMS + oversized-image drop + LAYOUT_MERGE_MODE reconciliation.
+  // 6. Shared NMS + LAYOUT_MERGE_MODE reconciliation.
   return postfilter_layout_boxes(std::move(out), orig_h, orig_w);
 }
 

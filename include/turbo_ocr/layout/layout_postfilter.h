@@ -42,8 +42,8 @@ constexpr bool is_formula_class(int cls) {
 }
 
 // Pin the magic class indices used here so a future relabel of kLayoutLabels
-// can't silently break the formula guard. (kImageClassId, the nestable-child
-// set, and the rest of the pins live in layout_types.h.)
+// can't silently break the formula guard. (The nestable-child set and the rest
+// of the pins live in layout_types.h.)
 static_assert(kLayoutLabels[5] == "display_formula" &&
                   kLayoutLabels[15] == "inline_formula",
               "layout class indices drifted — update layout_postfilter.h");
@@ -62,8 +62,9 @@ inline bool layout_keep_nested_children() {
   return on;
 }
 
-// Shared post-decode cleanup for the GPU and CPU layout paths: NMS, oversized
-// "image" drop, then nested-box reconciliation per LAYOUT_MERGE_MODE.
+// Shared post-decode cleanup for the GPU and CPU layout paths: NMS, then
+// nested-box reconciliation per LAYOUT_MERGE_MODE. Full-page "image" boxes are
+// kept: on a full-bleed page that box is the content, not a detector artefact.
 inline std::vector<LayoutBox>
 postfilter_layout_boxes(std::vector<LayoutBox> out, int orig_h, int orig_w) {
   auto box_coords = [](const LayoutBox &lb) {
@@ -102,19 +103,7 @@ postfilter_layout_boxes(std::vector<LayoutBox> out, int orig_h, int orig_w) {
     }
   }
 
-  // 2. Drop "image" detections covering >82% (portrait) / >93% (landscape) of
-  //    the page — a full-page "image" box is a detector artefact, not content.
-  const float img_area = static_cast<float>(orig_w) * orig_h;
-  const float area_thresh = (orig_h > orig_w) ? 0.82f : 0.93f;
-  constexpr int kImageClassId = 14; // "image" in kLayoutLabels
-  std::erase_if(nms_out, [&](const LayoutBox &lb) {
-    if (lb.class_id != kImageClassId) return false;
-    float box_area = static_cast<float>(lb.box[2][0] - lb.box[0][0]) *
-                     (lb.box[2][1] - lb.box[0][1]);
-    return box_area > area_thresh * img_area;
-  });
-
-  // 3. Reconcile nested boxes per LAYOUT_MERGE_MODE. "all" keeps everything.
+  // 2. Reconcile nested boxes per LAYOUT_MERGE_MODE. "all" keeps everything.
   //    "outer" drops boxes nested in another (keep containers). "inner" drops
   //    the pure containers (keep innermost). A is "inside" B when >=90% of A's
   //    area overlaps B; formula boxes are never counted as inside a non-formula

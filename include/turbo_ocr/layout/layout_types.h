@@ -84,10 +84,6 @@ inline constexpr int reading_priority_bucket(int class_id) noexcept {
   }
 }
 
-// "image" class id, referenced by the oversized-image filter in
-// layout_postfilter.h. Pinned to its label slot by the static_assert below.
-inline constexpr int kImageClassId = 14; // "image"
-
 // Classes the layout model intentionally emits *nested* inside a larger
 // region — they are children, not duplicate subsets (paragraph_title in
 // content, figure_title in image, footnote in footer, formula_number in
@@ -112,8 +108,8 @@ inline constexpr bool is_nestable_class(int class_id) noexcept {
 }
 
 // If PaddleX ever reshuffles the label list, fail at build time rather than
-// silently misrouting classes through reading_priority_bucket,
-// is_nestable_class, or the oversized-image filter. The full 25-label list is
+// silently misrouting classes through reading_priority_bucket or
+// is_nestable_class. The full 25-label list is
 // pinned (not just the classes the post-processor references) so ANY relabel
 // or reorder is caught, not only the ones currently consumed.
 static_assert(kLayoutLabels.size() == 25, "PP-DocLayoutV3 has 25 layout classes");
