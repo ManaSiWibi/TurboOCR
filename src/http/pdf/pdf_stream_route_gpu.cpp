@@ -282,6 +282,8 @@ void register_ocr_stream_route_gpu(server::WorkPool &pool,
                   encode_opts, autorotate));
             };
             job_opts.on_page_failed = [state](int idx) {
+              TOCR_LOG_ERROR("stream page failed", "route", "/ocr/stream",
+                             "page_index", idx);
               state->send_line(std::format(
                   "{{\"event\":\"page_error\",\"page_index\":{}}}", idx));
             };
