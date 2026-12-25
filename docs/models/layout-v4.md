@@ -76,6 +76,13 @@ PaddleX/HuggingFace; the V3 export keeps its historical BGR bilinear path.
 CPU path) keep the two contracts separate, so V3 stays byte-identical to what
 previous releases shipped.
 
+## TensorRT precision and batch
+
+V4 builds with FP16 convolutions and FP32 transformer math (reduce, elementwise,
+unary, softmax, matmul). Full FP16 overflows its decomposed layer norms and
+emits spurious boxes. The V4 layout engine uses a batch-1 profile, which is what
+lets it run beside medium det/rec on a 6 GiB GPU.
+
 ## `vertical_text` orientation guard
 
 PP-DocLayoutV4 over-labels horizontally set scanned text as `vertical_text`

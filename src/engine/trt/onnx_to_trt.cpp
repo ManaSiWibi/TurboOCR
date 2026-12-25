@@ -54,6 +54,34 @@ public:
          p.find(".fp8.") != std::string::npos;
 }
 
+// PP-DocLayoutV4's layer norms are exported as ReduceMean/Pow/Sqrt chains, which
+// overflow in FP16 (hundreds of spurious boxes per page). Keep the float side of
+// the transformer math in FP32 and leave convolutions in FP16. Integer and bool
+// shape/index math is left alone.
+static void keep_transformer_math_fp32(nvinfer1::INetworkDefinition &network) {
+  for (int i = 0; i < network.getNbLayers(); ++i) {
+    auto *layer = network.getLayer(i);
+    switch (layer->getType()) {
+    case nvinfer1::LayerType::kREDUCE:
+    case nvinfer1::LayerType::kELEMENTWISE:
+    case nvinfer1::LayerType::kUNARY:
+    case nvinfer1::LayerType::kSOFTMAX:
+    case nvinfer1::LayerType::kMATRIX_MULTIPLY:
+      break;
+    default:
+      continue;
+    }
+    bool all_float = true;
+    for (int k = 0; k < layer->getNbOutputs(); ++k)
+      all_float &= layer->getOutput(k)->getType() == nvinfer1::DataType::kFLOAT;
+    if (!all_float)
+      continue;
+    layer->setPrecision(nvinfer1::DataType::kFLOAT);
+    for (int k = 0; k < layer->getNbOutputs(); ++k)
+      layer->setOutputType(k, nvinfer1::DataType::kFLOAT);
+  }
+}
+
 static bool build_engine(const std::string &onnx_path,
                           const std::string &trt_path,
                           const std::string &type) {
@@ -155,18 +183,14 @@ static bool build_engine(const std::string &onnx_path,
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace_bytes);
   // Strongly-typed networks reject kFP16 — precision is fixed by the graph.
   //
-  // PP-DocLayoutV4 (the six-output contract) must run in FP32. Under FP16 its
-  // layer norms overflow and the decoder emits ~108 spurious boxes per page on
-  // top of the real ones (verified against the CPU ONNX reference, PR #40
-  // review). The contract is read from the parsed network — six outputs means
-  // V4 — not from the filename, so a renamed or copied V4 graph is still caught.
-  // V3 (single output) keeps the FP16 default.
-  const bool is_v4_layout =
-      type == "layout" && network->getNbOutputs() == 6;
-  if (is_v4_layout) {
-    std::cout << "[TRT] PP-DocLayoutV4 contract: forcing FP32 (no kFP16)\n";
-  } else if (!strongly_typed) {
+  if (!strongly_typed)
     config->setFlag(nvinfer1::BuilderFlag::kFP16);
+  // PP-DocLayoutV4 is told apart by its six-output contract, not the filename,
+  // so a renamed or copied V4 graph is still caught.
+  if (type == "layout" && network->getNbOutputs() == 6) {
+    std::cout << "[TRT] PP-DocLayoutV4 contract: FP16 convolutions, FP32 "
+                 "transformer math\n";
+    keep_transformer_math_fp32(*network);
   }
   // TRT_OPT_LEVEL: 0..5, default 5. Lower trades runtime perf for build time.
   const int opt_level = detail::read_trt_opt_level();

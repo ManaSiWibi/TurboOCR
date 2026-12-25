@@ -28,11 +28,8 @@ services:
       - "18020:8000"
       - "18021:50051"
     environment:
-      # `tiny`, not `medium`: the V4 FP32 layout context alone needs ~1.4 GB of
-      # scratch, and medium det/rec already hold ~2.8 GB. On a 6 GiB card that
-      # OOMs at startup ("Failed to load layout model for pipeline 0"). Raise
-      # this only on a GPU with more headroom.
-      OCR_MODEL: tiny
+      # Fits a 6 GiB card: the V4 layout engine is built for batch 1.
+      OCR_MODEL: medium
       DET_MAX_SIDE: "960"
       DET_OPT_BATCH: "1"
       PIPELINE_POOL_SIZE: "1"
@@ -40,7 +37,7 @@ services:
       TRT_OPT_LEVEL: "3"
       TURBO_OCR_CUDA_GRAPHS: "0"
       MAX_BODY_MB: "512"
-      # V4 is always built FP32 by onnx_to_trt.cpp; this only selects the model.
+      # onnx_to_trt.cpp builds V4 in mixed precision; this only selects the model.
       LAYOUT_ONNX: /models/layout_v4.onnx
     shm_size: "2g"
     volumes:

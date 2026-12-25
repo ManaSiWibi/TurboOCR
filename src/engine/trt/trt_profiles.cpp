@@ -71,6 +71,12 @@ bool add_optimization_profiles(nvinfer1::IBuilder &builder,
     // scale_factor [B,2]. paddle2onnx does not guarantee input ordering, so
     // dispatch by name. Batch profile: min=1, opt=4, max=8 (measured sweet
     // spot on RTX 5090: 1.18 ms / image at B=4).
+    // PP-DocLayoutV4 (six outputs) is built for batch 1 only: the pipeline
+    // never submits more, and a batch-8 execution context does not fit beside
+    // the medium det/rec engines on a 6 GiB card.
+    const bool v4 = network.getNbOutputs() == 6;
+    const int opt_batch = v4 ? 1 : 4;
+    const int max_batch = v4 ? 1 : 8;
     for (int i = 0; i < network.getNbInputs(); ++i) {
       auto *in = network.getInput(i);
       std::string name = in->getName();
@@ -78,16 +84,16 @@ bool add_optimization_profiles(nvinfer1::IBuilder &builder,
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kMIN,
             nvinfer1::Dims4{1, 3, 800, 800});
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kOPT,
-            nvinfer1::Dims4{4, 3, 800, 800});
+            nvinfer1::Dims4{opt_batch, 3, 800, 800});
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kMAX,
-            nvinfer1::Dims4{8, 3, 800, 800});
+            nvinfer1::Dims4{max_batch, 3, 800, 800});
       } else if (name == "im_shape" || name == "scale_factor") {
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kMIN,
             nvinfer1::Dims2{1, 2});
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kOPT,
-            nvinfer1::Dims2{4, 2});
+            nvinfer1::Dims2{opt_batch, 2});
         profile->setDimensions(name.c_str(), nvinfer1::OptProfileSelector::kMAX,
-            nvinfer1::Dims2{8, 2});
+            nvinfer1::Dims2{max_batch, 2});
       } else {
         std::cerr << "[TRT] Unexpected input for layout model: " << name << '\n';
         return false;
