@@ -101,6 +101,10 @@ private:
 
   [[nodiscard]] int acquire_daemon();
   [[nodiscard]] std::string send_cmd(Daemon &d, const std::string &cmd);
+  // send_cmd for RENDER: throws if the reported page count differs from
+  // `expected_pages` (0 = unknown, not checked). Caller must hold d.mutex.
+  [[nodiscard]] std::string send_render(Daemon &d, const std::string &cmd,
+                                        int expected_pages);
   // One write+read round-trip; returns false on a pipe write/read failure
   // (daemon crash) instead of throwing, so send_cmd can respawn+retry.
   [[nodiscard]] bool send_cmd_once(Daemon &d, const std::string &cmd,

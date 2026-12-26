@@ -23,11 +23,23 @@
 #include "pdf_renderer_internal.h"
 #include "turbo_ocr/common/errors.h"
 #include "turbo_ocr/common/log/logger.h"
+#include "turbo_ocr/pdf/pdf_text_layer.h"
 
 using namespace turbo_ocr::render;
 using turbo_ocr::render::pdfrdetail::kMaxDaemonPages;
 using turbo_ocr::render::pdfrdetail::parse_daemon_page_count;
 using turbo_ocr::render::pdfrdetail::ppm_is_complete;
+
+namespace {
+
+// Page count read in-process, independently of the renderer daemon. 0 when
+// PDFium cannot open the file; the daemon then reports its own error.
+int document_page_count(const uint8_t *data, size_t len) {
+  const turbo_ocr::pdf::PdfDocument doc(data, len);
+  return doc.ok() ? doc.page_count() : 0;
+}
+
+} // namespace
 
 namespace {
 
@@ -155,12 +167,14 @@ std::vector<cv::Mat> PdfRenderer::render(const uint8_t *data, size_t len,
   TempGuard tmpdir(make_temp_dir(), true);
   std::string pattern = std::format("{}/p_%04d.ppm", tmpdir.path);
 
+  const int expected_pages = document_page_count(data, len);
   int idx = acquire_daemon();
   // acquire_daemon() already locked the mutex; adopt it into RAII unique_lock
   std::unique_lock<std::mutex> daemon_lock(daemons_[idx].mutex, std::adopt_lock);
-  std::string resp = send_cmd(daemons_[idx],
+  std::string resp = send_render(daemons_[idx],
       std::format("RENDER\t{}\t{}\t{}\t{}\t-1",
-                  tmpfile.path, pattern, dpi, workers_per_render_));
+                  tmpfile.path, pattern, dpi, workers_per_render_),
+      expected_pages);
   daemon_lock.unlock();
 
   if (!resp.starts_with("OK"))
@@ -267,6 +281,7 @@ PdfRenderer::render_streamed(const uint8_t *data, size_t len, int dpi,
   // concurrently. The daemon mutex is held for the duration of RENDER.
   // Adopt the lock OUTSIDE the lambda so a std::thread-ctor failure
   // (bad_alloc on stack) doesn't strand the daemon mutex.
+  const int expected_pages = document_page_count(data, len);
   int idx = acquire_daemon();
   std::unique_lock<std::mutex> daemon_lock(daemons_[idx].mutex, std::adopt_lock);
   std::atomic<bool> render_done{false};
@@ -275,9 +290,10 @@ PdfRenderer::render_streamed(const uint8_t *data, size_t len, int dpi,
 
   std::thread render_thread([&, daemon_lock = std::move(daemon_lock)]() mutable {
     try {
-      render_resp = send_cmd(daemons_[idx],
+      render_resp = send_render(daemons_[idx],
           std::format("RENDER\t{}\t{}\t{}\t{}\t-1",
-                      tmpfile.path, pattern, dpi, workers_per_render_));
+                      tmpfile.path, pattern, dpi, workers_per_render_),
+          expected_pages);
     } catch (...) {
       render_error = std::current_exception();
     }

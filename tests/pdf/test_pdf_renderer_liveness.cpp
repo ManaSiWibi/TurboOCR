@@ -93,3 +93,65 @@ TEST_CASE("PdfRenderer ctor names a wrong-architecture binary", "[pdf_renderer][
 
   ::unlink(path.c_str());
 }
+
+// A line left over on the pipe must not become the next command's reply: the
+// caller would get another document's page count.
+TEST_CASE("PdfRenderer skips stale daemon replies", "[pdf_renderer][protocol]") {
+  const std::string stub =
+      "/tmp/turbo_ocr_pdf_stale_stub_" + std::to_string(::getpid());
+  {
+    std::ofstream o(stub);
+    o << "#!/bin/sh\n"
+         "while IFS=\"$(printf '\\t')\" read -r cmd pdf rest; do\n"
+         "  [ \"$cmd\" = QUIT ] && exit 0\n"
+         "  case \"$pdf\" in\n"
+         "    */turboocr-sync-*) printf 'ERROR cannot open %s\\n' \"$pdf\" ;;\n"
+         "    *) printf 'OK 9\\nOK 0\\n' ;;\n"
+         "  esac\n"
+         "done\n";
+  }
+  REQUIRE(chmod(stub.c_str(), 0755) == 0);
+  EnvScope scope{"FASTPDF2PNG_PATH", stub.c_str()};
+
+  PdfRenderer renderer(1, 1);
+  const uint8_t pdf[] = {'%', 'P', 'D', 'F'};
+  // "OK 9" is stale; the reply to this command is "OK 0". Twice, so the pipe
+  // is shown to be in step afterwards.
+  CHECK(renderer.render(pdf, sizeof pdf).empty());
+  CHECK(renderer.render(pdf, sizeof pdf).empty());
+
+  ::unlink(stub.c_str());
+}
+
+TEST_CASE("PdfRenderer rejects a page count that is not the document's",
+          "[pdf_renderer][protocol]") {
+  const std::string stub =
+      "/tmp/turbo_ocr_pdf_count_stub_" + std::to_string(::getpid());
+  {
+    std::ofstream o(stub);
+    o << "#!/bin/sh\n"
+         "while IFS=\"$(printf '\\t')\" read -r cmd pdf rest; do\n"
+         "  [ \"$cmd\" = QUIT ] && exit 0\n"
+         "  case \"$pdf\" in\n"
+         "    */turboocr-sync-*) printf 'ERROR cannot open %s\\n' \"$pdf\" ;;\n"
+         "    *) echo 'OK 3' ;;\n"
+         "  esac\n"
+         "done\n";
+  }
+  REQUIRE(chmod(stub.c_str(), 0755) == 0);
+  EnvScope scope{"FASTPDF2PNG_PATH", stub.c_str()};
+
+  PdfRenderer renderer(1, 1);
+  const std::string one_page =
+      "%PDF-1.4\n"
+      "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+      "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+      "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>endobj\n"
+      "trailer<</Root 1 0 R>>\n%%EOF\n";
+  CHECK_THROWS_WITH(
+      renderer.render(reinterpret_cast<const uint8_t *>(one_page.data()),
+                      one_page.size()),
+      Catch::Matchers::ContainsSubstring("3 pages for a 1-page"));
+
+  ::unlink(stub.c_str());
+}

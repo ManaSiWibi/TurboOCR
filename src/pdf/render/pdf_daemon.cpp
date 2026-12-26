@@ -1,10 +1,12 @@
 // fastpdf2png daemon pool: spawn/respawn, liveness, command protocol.
 #include "turbo_ocr/pdf/render/pdf_renderer.h"
 
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +28,7 @@
 #include "turbo_ocr/common/elf_machine.h"
 #include "turbo_ocr/common/env_utils.h"
 #include "turbo_ocr/common/errors.h"
+#include "turbo_ocr/common/log/logger.h"
 
 using namespace turbo_ocr::render;
 
@@ -317,12 +320,25 @@ int PdfRenderer::acquire_daemon() {
 // Single write+read round-trip to the daemon. Returns false (not throws) on a
 // pipe write/read failure so the caller (send_cmd) can decide whether to
 // respawn+retry vs. surface the error.
+//
+// The protocol carries no request id, so one unexpected line on the pipe would
+// hand every later caller an earlier command's reply: a wrong page count (pages
+// silently missing) or another file's error. Each command is therefore followed
+// by a marker: a RENDER of a unique path that cannot exist, which the daemon
+// echoes back by name. The line just before the echo is this command's reply;
+// anything older is stale and discarded.
 bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
                                 std::string &out) {
   if (!d.cmd_in || !d.result_out) return false;
+  static std::atomic<std::uint64_t> next_marker{0};
+  const std::string marker =
+      std::format("/nonexistent/turboocr-sync-{}", next_marker.fetch_add(1));
+  const std::string echo = "ERROR cannot open " + marker;
   {
     SigpipeBlocker no_sigpipe;
-    if (fprintf(d.cmd_in, "%s\n", cmd.c_str()) < 0) return false;
+    if (fprintf(d.cmd_in, "%s\nRENDER\t%s\tsync\n", cmd.c_str(),
+                marker.c_str()) < 0)
+      return false;
     if (fflush(d.cmd_in) != 0) return false;  // EPIPE if reader is dead
   }
   // Bound the blocking reply read: a daemon that accepted the command but never
@@ -334,33 +350,51 @@ bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
   static const int reply_timeout_ms = [] {
     return turbo_ocr::env::env_int("PDF_RENDER_REPLY_TIMEOUT_MS", 120000, 1, 3600000);
   }();
-  struct pollfd pfd = {fileno(d.result_out), POLLIN, 0};
-  // poll() returns -1/EINTR on signal delivery — that is NOT a daemon failure, so
-  // retry against the remaining budget rather than tripping the respawn path. A
-  // genuine timeout (0) or real error (-1, errno != EINTR) still returns false.
-  {
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(reply_timeout_ms);
-    for (;;) {
-      const auto now = std::chrono::steady_clock::now();
-      int remaining = static_cast<int>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
-              .count());
-      if (remaining < 0) remaining = 0;
-      const int pr = ::poll(&pfd, 1, remaining);
-      if (pr > 0) break;                        // fd readable
-      if (pr == 0) return false;                // timed out
-      if (errno == EINTR) continue;             // signal: retry with remaining budget
-      return false;                             // real poll error
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(reply_timeout_ms);
+  // Read the descriptor directly: a buffered FILE* could hold the next line
+  // where poll() cannot see it.
+  const int fd = fileno(d.result_out);
+  std::string buffer;
+  std::optional<std::string> reply;
+  int stale = 0;
+  char chunk[4096];
+  for (;;) {
+    for (auto eol = buffer.find('\n'); eol != std::string::npos;
+         eol = buffer.find('\n')) {
+      std::string line = buffer.substr(0, eol);
+      buffer.erase(0, eol + 1);
+      if (line == echo) {
+        if (!reply) return false;
+        if (stale > 0)
+          TOCR_LOG_WARN("Discarded stale PDF renderer replies", "count", stale);
+        out = std::move(*reply);
+        return true;
+      }
+      if (reply) {
+        ++stale;
+        TOCR_LOG_WARN("Stale PDF renderer reply", "line", std::string_view(*reply));
+      }
+      reply = std::move(line);
     }
-  }
+    if (buffer.size() > sizeof(chunk)) return false;  // no newline: garbage
 
-  char buf[4096];
-  if (!fgets(buf, sizeof(buf), d.result_out)) return false;
-  auto len = std::strlen(buf);
-  if (len > 0 && buf[len - 1] == '\n') buf[len - 1] = '\0';
-  out.assign(buf);
-  return true;
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now())
+            .count();
+    struct pollfd pfd = {fd, POLLIN, 0};
+    const int pr =
+        ::poll(&pfd, 1, remaining > 0 ? static_cast<int>(remaining) : 0);
+    // poll() returns -1/EINTR on signal delivery — that is NOT a daemon
+    // failure, so retry against the remaining budget.
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr <= 0) return false;  // timed out or real poll error
+    const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;  // daemon died
+    buffer.append(chunk, static_cast<size_t>(n));
+  }
 }
 
 // M9: on a read/write failure the daemon has crashed. Under the caller-held
@@ -382,4 +416,22 @@ std::string PdfRenderer::send_cmd(Daemon &d, const std::string &cmd) {
 
   throw turbo_ocr::PdfRenderError(
       "PDF renderer daemon read failed after re-fork (daemon may be crash-looping)");
+}
+
+// A reply whose page count differs from the document would silently drop pages
+// (or wait for ones that never come): replace the daemon and fail the job, so
+// the client can retry it.
+std::string PdfRenderer::send_render(Daemon &d, const std::string &cmd,
+                                     int expected_pages) {
+  std::string resp = send_cmd(d, cmd);
+  if (expected_pages <= 0 || !resp.starts_with("OK")) return resp;
+  const int reported = pdfrdetail::parse_daemon_page_count(resp);
+  if (reported == expected_pages) return resp;
+  TOCR_LOG_ERROR("PDF renderer page count mismatch", "document", expected_pages,
+                 "renderer", reported);
+  if (!respawn_daemon(d))
+    TOCR_LOG_ERROR("PDF renderer daemon could not be restarted");
+  throw turbo_ocr::PdfRenderError(std::format(
+      "PDF renderer reported {} pages for a {}-page document", reported,
+      expected_pages));
 }
