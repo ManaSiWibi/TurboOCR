@@ -98,16 +98,25 @@ private:
   int workers_per_render_;
   std::string binary_path_;
   std::vector<Daemon> daemons_;
+  // PDF_RENDER_REPLY_TIMEOUT_MS: longest the renderer may go without writing
+  // a page or replying.
+  int reply_idle_timeout_ms_;
 
   [[nodiscard]] int acquire_daemon();
-  [[nodiscard]] std::string send_cmd(Daemon &d, const std::string &cmd);
+  // `out_dir` is where the command writes pages: the reply wait only times out
+  // once nothing has been written there for reply_idle_timeout_ms_.
+  [[nodiscard]] std::string send_cmd(Daemon &d, const std::string &cmd,
+                                     const std::string &out_dir);
   // send_cmd for RENDER: throws if the reported page count differs from
   // `expected_pages` (0 = unknown, not checked). Caller must hold d.mutex.
   [[nodiscard]] std::string send_render(Daemon &d, const std::string &cmd,
+                                        const std::string &out_dir,
                                         int expected_pages);
   // One write+read round-trip; returns false on a pipe write/read failure
-  // (daemon crash) instead of throwing, so send_cmd can respawn+retry.
+  // (daemon crash or idle timeout) instead of throwing, so send_cmd can
+  // respawn+retry.
   [[nodiscard]] bool send_cmd_once(Daemon &d, const std::string &cmd,
+                                   const std::string &out_dir,
                                    std::string &out);
   // Fork+exec a fresh fastpdf2png daemon into `d`, closing the inherited
   // fds of every OTHER daemon in the child. Caller must hold d.mutex (or be

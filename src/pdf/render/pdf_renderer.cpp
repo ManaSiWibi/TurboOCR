@@ -208,7 +208,7 @@ std::vector<cv::Mat> PdfRenderer::render(const uint8_t *data, size_t len,
   std::string resp = send_render(daemons_[idx],
       std::format("RENDER\t{}\t{}\t{}\t{}\t-1",
                   tmpfile.path, pattern, dpi, workers_per_render_),
-      expected_pages);
+      tmpdir.path, expected_pages);
   daemon_lock.unlock();
 
   if (!resp.starts_with("OK"))
@@ -333,7 +333,7 @@ PdfRenderer::render_streamed(const uint8_t *data, size_t len, int dpi,
       render_resp = send_render(daemons_[idx],
           std::format("RENDER\t{}\t{}\t{}\t{}\t-1",
                       tmpfile.path, pattern, dpi, workers_per_render_),
-          expected_pages);
+          tmpdir.path, expected_pages);
     } catch (...) {
       render_error = std::current_exception();
     }

@@ -3,6 +3,7 @@
 #include <catch_amalgamated.hpp>
 
 #include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -141,6 +142,67 @@ TEST_CASE("PdfRenderer stale sweep spares a live job's files",
   CHECK_FALSE(fs::exists(file));
 
   ::unlink(stub.c_str());
+}
+
+TEST_CASE("PdfRenderer timeout counts idle time, not the whole render",
+          "[pdf_renderer][timeout]") {
+  const std::string stub =
+      "/tmp/turbo_ocr_pdf_slow_stub_" + std::to_string(::getpid());
+  {
+    std::ofstream o(stub);
+    o << "#!/bin/sh\n"
+         "while IFS=\"$(printf '\\t')\" read -r cmd pdf pattern rest; do\n"
+         "  [ \"$cmd\" = QUIT ] && exit 0\n"
+         "  case \"$pdf\" in\n"
+         "    */turboocr-sync-*) printf 'ERROR cannot open %s\\n' \"$pdf\" ;;\n"
+         // Each page is removed at once, as a fast consumer would.
+         "    *) for i in 1 2 3 4 5 6; do sleep 0.3; : > \"${pattern%/*}/w$i\"; rm \"${pattern%/*}/w$i\"; done\n"
+         "       echo 'OK 0' ;;\n"
+         "  esac\n"
+         "done\n";
+  }
+  REQUIRE(chmod(stub.c_str(), 0755) == 0);
+  EnvScope scope{"FASTPDF2PNG_PATH", stub.c_str()};
+  EnvScope limit{"PDF_RENDER_REPLY_TIMEOUT_MS", "1000"};
+
+  PdfRenderer renderer(1, 1);
+  const uint8_t pdf[] = {'%', 'P', 'D', 'F'};
+  // 1.8 s in total, never more than 0.3 s without a page.
+  CHECK(renderer.render(pdf, sizeof pdf).empty());
+
+  ::unlink(stub.c_str());
+}
+
+TEST_CASE("PdfRenderer kills a daemon that times out twice",
+          "[pdf_renderer][timeout]") {
+  const std::string stub =
+      "/tmp/turbo_ocr_pdf_hang_stub_" + std::to_string(::getpid());
+  const std::string pids = stub + ".pids";
+  {
+    std::ofstream o(stub);
+    o << "#!/bin/sh\n"
+         "echo $$ >> " << pids << "\n"
+         "while read -r line; do\n"
+         "  [ \"$line\" = QUIT ] && exit 0\n"
+         "  sleep 30\n"
+         "done\n";
+  }
+  REQUIRE(chmod(stub.c_str(), 0755) == 0);
+  EnvScope scope{"FASTPDF2PNG_PATH", stub.c_str()};
+  EnvScope limit{"PDF_RENDER_REPLY_TIMEOUT_MS", "300"};
+
+  PdfRenderer renderer(1, 1);
+  const uint8_t pdf[] = {'%', 'P', 'D', 'F'};
+  CHECK_THROWS_AS(renderer.render(pdf, sizeof pdf), turbo_ocr::PdfRenderError);
+
+  std::ifstream in(pids);
+  pid_t first = 0, second = 0;
+  REQUIRE(in >> first >> second);
+  CHECK(::kill(first, 0) == -1);
+  CHECK(::kill(second, 0) == -1);
+
+  ::unlink(stub.c_str());
+  ::unlink(pids.c_str());
 }
 
 // A line left over on the pipe must not become the next command's reply: the

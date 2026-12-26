@@ -1,6 +1,7 @@
 // fastpdf2png daemon pool: spawn/respawn, liveness, command protocol.
 #include "turbo_ocr/pdf/render/pdf_renderer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -117,6 +118,30 @@ std::string find_binary() {
 // died would otherwise raise SIGPIPE and take down the whole server — exactly
 // the M9 crash we must instead recover from. Thread-local mask only; no
 // process-wide signal disposition change.
+// How long since a page was written or removed in `dir`, capped at `limit`.
+// The directory's own mtime counts: consumers delete pages as they read them,
+// so an actively rendering job can leave the directory empty.
+std::chrono::milliseconds time_since_last_write(const std::string &dir,
+                                                std::chrono::milliseconds limit) {
+  namespace fs = std::filesystem;
+  const auto now = fs::file_time_type::clock::now();
+  auto quiet = limit;
+  const auto note = [&](const fs::path &path) {
+    std::error_code st_ec;
+    const auto mtime = fs::last_write_time(path, st_ec);
+    if (!st_ec)
+      quiet = std::min(
+          quiet,
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - mtime));
+  };
+  note(dir);
+  std::error_code ec;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec))
+    note(it->path());
+  return quiet;
+}
+
 struct SigpipeBlocker {
   sigset_t old_set;
   bool blocked = false;
@@ -233,13 +258,11 @@ bool PdfRenderer::respawn_daemon(Daemon &d) {
   if (d.cmd_in)     { fclose(d.cmd_in);     d.cmd_in = nullptr; }
   if (d.result_out) { fclose(d.result_out); d.result_out = nullptr; }
   if (d.pid > 0) {
-    // The dead child may be a zombie (exited) or still dying (e.g. crashing
-    // mid-write). Don't block shutdown-style: try non-blocking, then SIGKILL.
-    if (waitpid(d.pid, nullptr, WNOHANG) == 0) {
-      (void)::kill(-d.pid, SIGKILL);
-      kill(d.pid, SIGKILL);
-      waitpid(d.pid, nullptr, 0);
-    }
+    // Kill the group before reaping: the daemon may already have exited while
+    // its page workers live on, and the unreaped pid cannot be recycled yet.
+    (void)::kill(-d.pid, SIGKILL);
+    (void)::kill(d.pid, SIGKILL);
+    waitpid(d.pid, nullptr, 0);
   }
   d.pid = 0;
   try {
@@ -253,7 +276,9 @@ bool PdfRenderer::respawn_daemon(Daemon &d) {
 
 PdfRenderer::PdfRenderer(int pool_size, int workers_per_render)
     : pool_size_(pool_size), workers_per_render_(workers_per_render),
-      binary_path_(find_binary()), daemons_(pool_size) {
+      binary_path_(find_binary()), daemons_(pool_size),
+      reply_idle_timeout_ms_(turbo_ocr::env::env_int(
+          "PDF_RENDER_REPLY_TIMEOUT_MS", 120000, 1, 3600000)) {
   for (int i = 0; i < pool_size_; ++i)
     spawn_daemon(daemons_[i]);
 
@@ -328,7 +353,7 @@ int PdfRenderer::acquire_daemon() {
 // echoes back by name. The line just before the echo is this command's reply;
 // anything older is stale and discarded.
 bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
-                                std::string &out) {
+                                const std::string &out_dir, std::string &out) {
   if (!d.cmd_in || !d.result_out) return false;
   static std::atomic<std::uint64_t> next_marker{0};
   const std::string marker =
@@ -341,17 +366,12 @@ bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
       return false;
     if (fflush(d.cmd_in) != 0) return false;  // EPIPE if reader is dead
   }
-  // Bound the blocking reply read: a daemon that accepted the command but never
-  // answers (wedged mid-render) would otherwise hang the worker forever. The
-  // initial "OK N" wait is NOT covered by the 30 s missed-page net in
-  // render_streamed, so poll the result fd first. On timeout/error return false
-  // and let send_cmd's existing respawn+retry path recover. Configurable via
-  // PDF_RENDER_REPLY_TIMEOUT_MS (default 120000).
-  static const int reply_timeout_ms = [] {
-    return turbo_ocr::env::env_int("PDF_RENDER_REPLY_TIMEOUT_MS", 120000, 1, 3600000);
-  }();
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(reply_timeout_ms);
+  // Bound the blocking reply read: a wedged daemon would otherwise hang the
+  // worker forever. The reply arrives only after the last page, so the limit is
+  // on time without a page written, not on the whole render. On timeout/error
+  // return false and let send_cmd's respawn+retry path recover.
+  const std::chrono::milliseconds idle_limit(reply_idle_timeout_ms_);
+  auto deadline = std::chrono::steady_clock::now() + idle_limit;
   // Read the descriptor directly: a buffered FILE* could hold the next line
   // where poll() cannot see it.
   const int fd = fileno(d.result_out);
@@ -389,10 +409,23 @@ bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
     // poll() returns -1/EINTR on signal delivery — that is NOT a daemon
     // failure, so retry against the remaining budget.
     if (pr < 0 && errno == EINTR) continue;
-    if (pr <= 0) return false;  // timed out or real poll error
+    if (pr < 0) return false;
+    if (pr == 0) {
+      const auto quiet = time_since_last_write(out_dir, idle_limit);
+      if (quiet < idle_limit) {
+        deadline = std::chrono::steady_clock::now() + (idle_limit - quiet);
+        continue;
+      }
+      TOCR_LOG_WARN("PDF renderer idle timeout", "idle_ms",
+                    reply_idle_timeout_ms_);
+      return false;
+    }
     const ssize_t n = ::read(fd, chunk, sizeof(chunk));
     if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) return false;  // daemon died
+    if (n <= 0) {
+      TOCR_LOG_WARN("PDF renderer daemon exited");
+      return false;
+    }
     buffer.append(chunk, static_cast<size_t>(n));
   }
 }
@@ -403,17 +436,22 @@ bool PdfRenderer::send_cmd_once(Daemon &d, const std::string &cmd,
 // the retry surfaces the error (and a brief backoff before the re-fork avoids
 // hammering exec when the binary itself is the problem). Steady-state callers
 // hit zero overhead — the first attempt succeeds and we never touch fork().
-std::string PdfRenderer::send_cmd(Daemon &d, const std::string &cmd) {
+std::string PdfRenderer::send_cmd(Daemon &d, const std::string &cmd,
+                                  const std::string &out_dir) {
   std::string out;
-  if (send_cmd_once(d, cmd, out)) return out;
+  if (send_cmd_once(d, cmd, out_dir, out)) return out;
 
   // First attempt failed — assume crash, re-fork and retry once.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));  // re-fork backoff
   if (!respawn_daemon(d))
     throw turbo_ocr::PdfRenderError(
         "PDF renderer daemon crashed and could not be re-forked");
-  if (send_cmd_once(d, cmd, out)) return out;
+  if (send_cmd_once(d, cmd, out_dir, out)) return out;
 
+  // Do not leave it running: it would keep rendering and its late reply would
+  // sit on the pipe for the next request.
+  if (!respawn_daemon(d))
+    TOCR_LOG_ERROR("PDF renderer daemon could not be restarted");
   throw turbo_ocr::PdfRenderError(
       "PDF renderer daemon read failed after re-fork (daemon may be crash-looping)");
 }
@@ -422,8 +460,9 @@ std::string PdfRenderer::send_cmd(Daemon &d, const std::string &cmd) {
 // (or wait for ones that never come): replace the daemon and fail the job, so
 // the client can retry it.
 std::string PdfRenderer::send_render(Daemon &d, const std::string &cmd,
+                                     const std::string &out_dir,
                                      int expected_pages) {
-  std::string resp = send_cmd(d, cmd);
+  std::string resp = send_cmd(d, cmd, out_dir);
   if (expected_pages <= 0 || !resp.starts_with("OK")) return resp;
   const int reported = pdfrdetail::parse_daemon_page_count(resp);
   if (reported == expected_pages) return resp;
