@@ -23,4 +23,8 @@ constexpr int kMaxDaemonPages = 100000;
 // truncated. Reads only the header prefix, then stats the size.
 [[nodiscard]] bool ppm_is_complete(const std::string &path);
 
+// Remove render scratch (ocr_out_*, ocr_pdf_*) that is old and not owned by a
+// live job of this process.
+void sweep_stale_temp_entries();
+
 } // namespace turbo_ocr::render::pdfrdetail

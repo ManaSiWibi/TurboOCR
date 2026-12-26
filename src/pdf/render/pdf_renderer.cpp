@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <mutex>
+#include <unordered_set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -43,6 +44,27 @@ int document_page_count(const uint8_t *data, size_t len) {
 
 namespace {
 
+// Temp paths owned by a live job. The stale sweep must never remove these: a
+// job stalled behind a slow queue leaves its directory untouched for longer
+// than the sweep age.
+std::mutex live_paths_mutex;
+std::unordered_set<std::string> live_paths;
+
+void claim_temp_path(const std::string &path) {
+  std::lock_guard lock(live_paths_mutex);
+  live_paths.insert(path);
+}
+
+void release_temp_path(const std::string &path) noexcept {
+  std::lock_guard lock(live_paths_mutex);
+  live_paths.erase(path);
+}
+
+bool is_temp_path_live(const std::string &path) {
+  std::lock_guard lock(live_paths_mutex);
+  return live_paths.contains(path);
+}
+
 bool try_write_file(const char *tmpl, const uint8_t *data, size_t len,
                            std::string &out) {
   char path[64];
@@ -63,8 +85,11 @@ bool try_write_file(const char *tmpl, const uint8_t *data, size_t len,
 
 std::string write_temp_pdf(const uint8_t *data, size_t len) {
   std::string path;
-  if (try_write_file("/dev/shm/ocr_pdf_XXXXXX", data, len, path)) return path;
-  if (try_write_file("/tmp/ocr_pdf_XXXXXX", data, len, path)) return path;
+  if (try_write_file("/dev/shm/ocr_pdf_XXXXXX", data, len, path) ||
+      try_write_file("/tmp/ocr_pdf_XXXXXX", data, len, path)) {
+    claim_temp_path(path);
+    return path;
+  }
   throw turbo_ocr::PdfRenderError("Failed to create temp PDF file");
 }
 
@@ -77,7 +102,10 @@ std::string make_temp_dir() {
     char path[64];
     std::strncpy(path, tmpl, sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
-    if (mkdtemp(path)) return path;
+    if (mkdtemp(path)) {
+      claim_temp_path(path);
+      return path;
+    }
   }
   throw turbo_ocr::PdfRenderError("Failed to create temp output dir");
 }
@@ -98,10 +126,12 @@ void remove_tree_retry(const std::string &path) noexcept {
     TOCR_LOG_WARN("PDF temp cleanup failed", "path", std::string_view(path));
 }
 
-// Startup/render-time sweep for render scratch left behind by a crashed,
-// abandoned or failed job: ocr_out_* dirs (mtime tracks progress, 15 min) and
-// ocr_pdf_* temp PDFs (written once, 60 min). Never touches fresh entries.
-void sweep_stale_temp_entries_once() {
+} // namespace
+
+// Render-time sweep for scratch left behind by a crashed process or a failed
+// cleanup: ocr_out_* dirs (15 min) and ocr_pdf_* temp PDFs (60 min). Never
+// touches fresh entries or ones a live job owns.
+void turbo_ocr::render::pdfrdetail::sweep_stale_temp_entries() {
   const auto now = std::filesystem::file_time_type::clock::now();
   const auto sweep = [&](const char *dir, const std::string &prefix,
                          int min_age_s) {
@@ -109,7 +139,8 @@ void sweep_stale_temp_entries_once() {
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
          it.increment(ec)) {
       const auto name = it->path().filename().string();
-      if (!name.starts_with(prefix)) continue;
+      if (!name.starts_with(prefix) || is_temp_path_live(it->path().string()))
+        continue;
       std::error_code st_ec;
       const auto mtime = std::filesystem::last_write_time(it->path(), st_ec);
       if (st_ec) continue;
@@ -130,6 +161,8 @@ void sweep_stale_temp_entries_once() {
   sweep("/dev/shm", "ocr_pdf_", 60 * 60);
 }
 
+namespace {
+
 void sweep_stale_temp_entries_throttled() {
   static std::atomic<long long> last_ms{0};
   const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -137,7 +170,7 @@ void sweep_stale_temp_entries_throttled() {
   long long prev = last_ms.load(std::memory_order_relaxed);
   if (now_ms - prev < 60'000) return;
   if (!last_ms.compare_exchange_strong(prev, now_ms)) return;
-  sweep_stale_temp_entries_once();
+  turbo_ocr::render::pdfrdetail::sweep_stale_temp_entries();
 }
 
 struct TempGuard {
@@ -151,6 +184,7 @@ struct TempGuard {
     try {
       if (is_dir) remove_tree_retry(path);
       else unlink(path.c_str());
+      release_temp_path(path);
     } catch (...) { /* noexcept dtor: leaked temp is reclaimed by the OS */ }
   }
   void release() { path.clear(); }
@@ -216,8 +250,14 @@ std::vector<cv::Mat> PdfRenderer::render(const uint8_t *data, size_t len,
 // finish decoding, otherwise workers will try to open a file that's been
 // unlinked under them.
 void PdfRenderer::StreamHandle::cleanup() noexcept {
-  if (!pdf_tmpfile.empty()) ::unlink(pdf_tmpfile.c_str());
-  if (!ppm_tmpdir.empty()) remove_tree_retry(ppm_tmpdir);
+  if (!pdf_tmpfile.empty()) {
+    ::unlink(pdf_tmpfile.c_str());
+    release_temp_path(pdf_tmpfile);
+  }
+  if (!ppm_tmpdir.empty()) {
+    remove_tree_retry(ppm_tmpdir);
+    release_temp_path(ppm_tmpdir);
+  }
   pdf_tmpfile.clear();
   ppm_tmpdir.clear();
   num_pages = 0;

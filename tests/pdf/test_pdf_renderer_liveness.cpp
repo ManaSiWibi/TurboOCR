@@ -14,6 +14,7 @@
 
 #include "turbo_ocr/common/errors.h"
 #include "turbo_ocr/pdf/render/pdf_renderer.h"
+#include "../../src/pdf/render/pdf_renderer_internal.h"
 
 namespace fs = std::filesystem;
 using turbo_ocr::render::PdfRenderer;
@@ -92,6 +93,54 @@ TEST_CASE("PdfRenderer ctor names a wrong-architecture binary", "[pdf_renderer][
   REQUIRE_THROWS_WITH(PdfRenderer(1, 1), Catch::Matchers::ContainsSubstring(expected));
 
   ::unlink(path.c_str());
+}
+
+TEST_CASE("PdfRenderer stale sweep spares a live job's files",
+          "[pdf_renderer][sweep]") {
+  const std::string stub =
+      "/tmp/turbo_ocr_pdf_sweep_stub_" + std::to_string(::getpid());
+  {
+    std::ofstream o(stub);
+    o << "#!/bin/sh\n"
+         "while IFS=\"$(printf '\\t')\" read -r cmd pdf rest; do\n"
+         "  [ \"$cmd\" = QUIT ] && exit 0\n"
+         "  case \"$pdf\" in\n"
+         "    */turboocr-sync-*) printf 'ERROR cannot open %s\\n' \"$pdf\" ;;\n"
+         "    *) echo 'OK 0' ;;\n"
+         "  esac\n"
+         "done\n";
+  }
+  REQUIRE(chmod(stub.c_str(), 0755) == 0);
+  EnvScope scope{"FASTPDF2PNG_PATH", stub.c_str()};
+
+  const auto backdate = [](const fs::path &p) {
+    fs::last_write_time(p, fs::file_time_type::clock::now() -
+                               std::chrono::hours(2));
+  };
+  const fs::path orphan =
+      "/tmp/ocr_out_orphan_test_" + std::to_string(::getpid());
+  fs::create_directory(orphan);
+  backdate(orphan);
+
+  PdfRenderer renderer(1, 1);
+  const uint8_t pdf[] = {'%', 'P', 'D', 'F'};
+  std::string dir, file;
+  {
+    auto handle = renderer.render_streamed(pdf, sizeof pdf, 72,
+                                           [](int, std::string) {});
+    dir = handle.ppm_tmpdir;
+    file = handle.pdf_tmpfile;
+    backdate(dir);
+    backdate(file);
+    turbo_ocr::render::pdfrdetail::sweep_stale_temp_entries();
+    CHECK(fs::exists(dir));
+    CHECK(fs::exists(file));
+    CHECK_FALSE(fs::exists(orphan));
+  }
+  CHECK_FALSE(fs::exists(dir));
+  CHECK_FALSE(fs::exists(file));
+
+  ::unlink(stub.c_str());
 }
 
 // A line left over on the pipe must not become the next command's reply: the
