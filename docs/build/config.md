@@ -252,6 +252,7 @@ measured reason.
 | `BATCH_FANOUT_GLOBAL_WORKERS` | `64` | Process-wide ceiling on extra CPU `/ocr/batch` fanout threads (each request keeps one guaranteed worker). |
 | `FINALIZE_DEFERRED_TIMEOUT_MS` | request timeout | Await budget for deferred (async VLM) structure results. |
 | `PDF_RENDER_REPLY_TIMEOUT_MS` | `120000` | Longest a PDF daemon may go without writing a page or replying. |
+| `PDF_PAGE_SLOT_TIMEOUT_MS` | `300000` | Maximum wait for a free page slot when a GPU PDF job has filled its queue window (0 = unlimited). Independent of `REQUEST_TIMEOUT_MS`. |
 | `FASTPDF2PNG_PATH` | searched | Path to the fastpdf2png daemon binary. Default search: the server executable's directory, `/app/bin`, `/usr/local/bin`, `./build`, `./bin`. A binary for another CPU architecture is rejected with its architecture named. |
 | `LAYOUT_KEEP_NESTED_CHILDREN` | `0` | Keep child layout blocks nested inside their parents. |
 | `TURBO_LAYOUT_DEBUG` | `0` | Verbose layout-stage debug output. |

@@ -19,6 +19,7 @@
 #include <opencv2/core.hpp>
 
 #include "turbo_ocr/classification/doc_orientation_common.h"
+#include "turbo_ocr/common/env_utils.h"
 #include "turbo_ocr/common/log/logger.h"
 #include "turbo_ocr/common/serialization/serialization.h"
 #include "turbo_ocr/common/types.h"
@@ -225,10 +226,17 @@ struct PageSlotRelease {
           std::unique_lock lock(window->m);
           const auto has_slot = [&] { return window->free > 0; };
           if (slot_wait_ms > 0) {
+            const auto start = std::chrono::steady_clock::now();
             if (!window->cv.wait_for(lock, std::chrono::milliseconds(slot_wait_ms),
                                      has_slot)) {
-              TOCR_LOG_ERROR("No page finished within the request deadline",
-                             "route", "/ocr/pdf", "page", page_idx);
+              const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start);
+              // The predicate failed under the lock: every slot is occupied.
+              lock.unlock();
+              TOCR_LOG_ERROR("PDF page slot timeout", "page", page_idx,
+                             "queue_depth", static_cast<long long>(dispatcher.queue_depth()),
+                             "outstanding_pages", page_window_slots(dispatcher),
+                             "wait_ms", waited.count(), "limit_ms", slot_wait_ms);
               timed_out = true;
               return;
             }
@@ -337,10 +345,12 @@ struct PageSlotRelease {
 
   if (any_need_render) {
     try {
+      static const int slot_wait_ms = turbo_ocr::env::env_int(
+          "PDF_PAGE_SLOT_TIMEOUT_MS", 300000, 0, 3600000);
       num_pages = detail::run_streamed_render_gpu(
           dispatcher, pdf_renderer, pdf_data, pdf_len, opts.want_layout,
           opts.want_reading_order, mode, sink, stream_handle, need_render,
-          page_futures, futures_mutex, dropped, opts.request_timeout_ms,
+          page_futures, futures_mutex, dropped, slot_wait_ms,
           render_timed_out);
     } catch (const std::exception &e) {
       // No drain needed: every in-flight page task co-owns the sink/handle via
