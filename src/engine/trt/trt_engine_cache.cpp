@@ -110,6 +110,7 @@ std::string get_cached_engine_path(const std::string &onnx_path,
       std::to_string(gpu_major) + "." + std::to_string(gpu_minor) +
       ":drv" + std::to_string(cuda_driver) +
       ":rt" + std::to_string(cuda_runtime);
+  if (trt_major >= 11) key += ":half-regions2";
   // For det, the MAX dim of the optimization profile is the effective det
   // max-side (per-model max_side_limit, overridden by DET_MAX_SIDE), so each
   // operator config gets its own engine (Triton/vLLM pattern). A different

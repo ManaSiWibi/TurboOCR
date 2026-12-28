@@ -10,6 +10,7 @@
 #if NV_TENSORRT_MAJOR >= 11
 #include <cuda_fp16.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #endif
 
@@ -76,36 +77,75 @@ static bool mixed_precision(nvinfer1::INetworkDefinition &net, bool v4,
     return {DataType::kHALF, out.data(), w.count};
   };
   const int count = net.getNbLayers();
-  std::unordered_map<ITensor *, ITensor *> restored;
+  // Classify before changing tensor types. Keep norm reductions, softmax and
+  // V4 attention in float. Only propagate half through the convolution backbone.
+  std::unordered_set<ITensor *> half;
   for (int i = 0; i < count; ++i) {
     auto *layer = net.getLayer(i);
-    const auto kind = layer->getType();
-    if (kind != LayerType::kCONVOLUTION &&
-        (v4 || kind != LayerType::kMATRIX_MULTIPLY)) continue;
-    auto *output = layer->getOutput(0);
-    if (output->isNetworkOutput() || output->getType() != DataType::kFLOAT)
-      continue;
-    if (kind == LayerType::kCONVOLUTION) {
-      auto *conv = static_cast<IConvolutionLayer *>(layer);
-      if (conv->getNbInputs() != 1) continue; // dynamic kernel
-      conv->setKernelWeights(half_weights(conv->getKernelWeights()));
-      conv->setBiasWeights(half_weights(conv->getBiasWeights()));
+    if (layer->getNbOutputs() != 1) continue;
+    auto *out = layer->getOutput(0);
+    if (out->isNetworkOutput() || out->getType() != DataType::kFLOAT) continue;
+    bool follows_half = false;
+    for (int j = 0; j < layer->getNbInputs(); ++j)
+      follows_half |= half.contains(layer->getInput(j));
+    using L = LayerType;
+    switch (layer->getType()) {
+    case L::kCONVOLUTION:
+      if (layer->getNbInputs() != 1) continue;
+      break;
+    case L::kMATRIX_MULTIPLY:
+      if (v4) continue;
+      break;
+    case L::kELEMENTWISE: {
+      const auto op = static_cast<IElementWiseLayer *>(layer)->getOperation();
+      if (op != ElementWiseOperation::kSUM && op != ElementWiseOperation::kPROD &&
+          (v4 || op != ElementWiseOperation::kDIV)) continue;
+      if (!follows_half) continue;
+      break;
     }
-    for (int j = 0; j < layer->getNbInputs(); ++j) {
-      auto *cast = net.addCast(*layer->getInput(j), DataType::kHALF);
-      if (!cast) return false;
-      layer->setInput(j, *cast->getOutput(0));
+    case L::kUNARY:
+      if (static_cast<IUnaryLayer *>(layer)->getOperation() != UnaryOperation::kERF)
+        continue;
+      [[fallthrough]];
+    case L::kACTIVATION:
+    case L::kIDENTITY:
+    case L::kPOOLING:
+    case L::kCONCATENATION:
+    case L::kSCALE:
+      if (!follows_half) continue;
+      break;
+    default: continue;
     }
-    auto *cast = net.addCast(*output, DataType::kFLOAT);
-    if (!cast) return false;
-    restored.emplace(output, cast->getOutput(0));
+    half.insert(out);
   }
-  // Only rewire original consumers, never the new casts themselves.
+  // A producer with multiple consumers needs at most one conversion. Leave
+  // shape inputs and the original network bindings untouched.
+  std::unordered_map<ITensor *, ITensor *> casts;
   for (int i = 0; i < count; ++i) {
     auto *layer = net.getLayer(i);
+    const bool narrow = layer->getNbOutputs() == 1 && half.contains(layer->getOutput(0));
+    if (narrow && layer->getType() == LayerType::kCONVOLUTION) {
+      auto *conv = static_cast<IConvolutionLayer *>(layer);
+      conv->setKernelWeights(half_weights(conv->getKernelWeights()));
+      if (auto bias = conv->getBiasWeights(); bias.count)
+        conv->setBiasWeights(half_weights(bias));
+    } else if (narrow && layer->getType() == LayerType::kSCALE) {
+      // TRT folds batch normalization into the preceding convolution.
+      auto *scale = static_cast<IScaleLayer *>(layer);
+      if (auto w = scale->getScale(); w.count) scale->setScale(half_weights(w));
+      if (auto w = scale->getShift(); w.count) scale->setShift(half_weights(w));
+      if (auto w = scale->getPower(); w.count) scale->setPower(half_weights(w));
+    }
     for (int j = 0; j < layer->getNbInputs(); ++j) {
-      auto it = restored.find(layer->getInput(j));
-      if (it != restored.end()) layer->setInput(j, *it->second);
+      auto *input = layer->getInput(j);
+      if (!input || half.contains(input) == narrow) continue;
+      auto &cast = casts[input];
+      if (!cast) {
+        auto *convert = net.addCast(*input, narrow ? DataType::kHALF : DataType::kFLOAT);
+        if (!convert) return false;
+        cast = convert->getOutput(0);
+      }
+      layer->setInput(j, *cast);
     }
   }
   return true;
