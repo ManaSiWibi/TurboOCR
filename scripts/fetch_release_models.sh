@@ -1,6 +1,6 @@
 #!/bin/bash
-# Pre-bake every supported model bundle into /app/models/ at Docker build
-# time, pulling from the TurboOCR GitHub Release and verifying SHA256.
+# Bake all models at build time or, with TURBO_SLIM=1, populate only the
+# selected server's missing files in the persistent cache at startup.
 #
 # Output layout (matches what the server reads at startup):
 #   /app/models/
@@ -53,41 +53,42 @@ fetch_asset() {
   return 1
 }
 
-SUMS_FILE="$OUT/SHA256SUMS.release.txt"
-fetch_asset "SHA256SUMS.txt" "$SUMS_FILE"
+# Publish only verified complete files. Unique temporaries also allow concurrent
+# cold starts sharing a volume. A warm slim start needs no release metadata.
+slim=${TURBO_SLIM:-0}
+sums= part=
+cleanup() {
+  if [[ -n $part ]]; then rm -f "$part"; fi
+  if [[ -n $sums ]]; then rm -f "$sums"; fi
+}
+trap cleanup EXIT
 
 fetch_verified() {
-  local asset=$1 target=$2
+  local asset=$1 target=$2 expected=${3:-}
+  if [[ $slim == 1 && -s $target ]]; then return 0; fi
+  if [[ -z $expected ]]; then
+    if [[ -z $sums ]]; then
+      sums=$(mktemp "$OUT/.SHA256SUMS.XXXXXXXX")
+      fetch_asset SHA256SUMS.txt "$sums"
+    fi
+    local hash name
+    while read -r hash name; do
+      if [[ $name == "$asset" ]]; then expected=$hash; break; fi
+    done < "$sums"
+    [[ -n $expected ]] || { echo "ERROR: no SHA entry for $asset" >&2; exit 1; }
+  fi
   echo "  $asset -> $target"
-  fetch_asset "$asset" "${target}.part"
-  local expected
-  expected=$(awk -v a="$asset" '$2 == a {print $1}' "$SUMS_FILE")
-  [[ -z "$expected" ]] && { echo "    ERROR: no SHA entry for $asset" >&2; exit 1; }
-  local actual
-  actual=$(sha256sum "${target}.part" | awk '{print $1}')
-  [[ "$actual" != "$expected" ]] && {
-    echo "    ERROR: sha256 mismatch for $asset" >&2
-    echo "      expected: $expected" >&2
-    echo "      actual:   $actual" >&2
-    rm -f "${target}.part"
-    exit 1
-  }
-  mv "${target}.part" "$target"
+  mkdir -p "$(dirname "$target")" || return 1
+  part=$(mktemp "$target.part.XXXXXXXX") || return 1
+  if ! fetch_asset "$asset" "$part" "${4:-}" "${5:-}" ||
+     ! printf '%s  %s\n' "$expected" "$part" | sha256sum -c --status; then
+    echo "ERROR: download failed or sha256 mismatch for $asset" >&2
+    rm -f "$part"
+    return 1
+  fi
+  chmod 0644 "$part" && mv "$part" "$target" || return 1
+  part=
 }
-
-# PP-OCRv6 medium (flat default) + small/tiny tiers as flat siblings.
-# medium/small share keys.txt; tiny ships its own 6,904-char keys_tiny.txt.
-fetch_verified "det.onnx"        "$OUT/det.onnx"
-fetch_verified "rec.onnx"        "$OUT/rec.onnx"
-fetch_verified "keys.txt"        "$OUT/keys.txt"
-fetch_verified "det_small.onnx"  "$OUT/det_small.onnx"
-fetch_verified "rec_small.onnx"  "$OUT/rec_small.onnx"
-fetch_verified "det_tiny.onnx"   "$OUT/det_tiny.onnx"
-fetch_verified "rec_tiny.onnx"   "$OUT/rec_tiny.onnx"
-fetch_verified "keys_tiny.txt"   "$OUT/keys_tiny.txt"
-
-# Angle classifier (script-agnostic, serves all paths; PP-OCRv6 ships none).
-fetch_verified "cls.onnx"        "$OUT/cls.onnx"
 
 # PP-LCNet_x1_0 textline-orientation variant (~6.8 MB) — OPTIONAL, selected via
 # CLS_ONNX=x1_0 / CLS_MODEL=x1_0. Lives on its own release (the base v3.0.0
@@ -98,55 +99,6 @@ fetch_verified "cls.onnx"        "$OUT/cls.onnx"
 CLS_X1_0_RELEASE_URL="${CLS_X1_0_RELEASE_URL:-https://github.com/aiptimizer/TurboOCR/releases/download/models-v3.4.0-textline-ori-x1-0}"
 CLS_X1_0_RELEASE_URL_FALLBACK="${CLS_X1_0_RELEASE_URL_FALLBACK:-}"
 CLS_X1_0_SHA256="e1e089ca7669e0ae28842a3b018152b6c320121fcd30e54664b4b5abbacda5a5"
-echo "  cls_x1_0.onnx -> $OUT/cls_x1_0.onnx (optional)"
-if fetch_asset "cls_x1_0.onnx" "$OUT/cls_x1_0.onnx.part" \
-       "$CLS_X1_0_RELEASE_URL" "$CLS_X1_0_RELEASE_URL_FALLBACK" \
-   && [[ "$(sha256sum "$OUT/cls_x1_0.onnx.part" | awk '{print $1}')" == "$CLS_X1_0_SHA256" ]]; then
-  mv "$OUT/cls_x1_0.onnx.part" "$OUT/cls_x1_0.onnx"
-else
-  echo "    WARN: cls_x1_0.onnx unavailable or checksum mismatch — skipping." >&2
-  echo "          CLS_ONNX=x1_0 will refuse to start; the default x0_25 classifier is unaffected." >&2
-  rm -f "$OUT/cls_x1_0.onnx.part"
-fi
-
-# PP-DocLayoutV3 (~124 MB) — required for ?layout=1 endpoints.
-mkdir -p "$OUT/layout"
-fetch_verified "layout.onnx" "$OUT/layout/layout.onnx"
-
-# Retained PP-OCRv5 scripts (nested layout) with no PP-OCRv6 equivalent.
-LANGS=(greek eslav arabic korean thai)
-
-for lang in "${LANGS[@]}"; do
-  mkdir -p "$OUT/rec/$lang"
-  fetch_verified "rec-${lang}.onnx"  "$OUT/rec/${lang}/rec.onnx"
-  fetch_verified "dict-${lang}.txt"  "$OUT/rec/${lang}/dict.txt"
-done
-
-# Table structure — SLANet-Plus (enable with TABLE_BACKEND=slanext). ~8 MB.
-mkdir -p "$OUT/table/slanext_encoder"
-fetch_verified "slanext_wired_encoder.onnx" "$OUT/table/slanext_encoder/SLANeXt_wired_encoder.onnx"
-fetch_verified "slanext_wired_decoder.bin"  "$OUT/table/slanext_encoder/SLANeXt_wired_decoder.bin"
-fetch_verified "slanext_dict_infer.txt"     "$OUT/table/slanext_encoder/SLANeXt_dict_infer.txt"
-
-# Formula — PP-FormulaNet-S. GPU uses the fast/ split graphs (the only GPU path);
-# the CPU server (turboocr-cpu-server) uses the fused inference_trt.onnx. Ship both
-# + the shared tokenizer so either server variant can recognize formulas.
-mkdir -p "$OUT/formula/ppformulanet_s/fast"
-fetch_verified "ppformulanet_s_fast_encoder.onnx"      "$OUT/formula/ppformulanet_s/fast/encoder.onnx"
-fetch_verified "ppformulanet_s_fast_prep.onnx"         "$OUT/formula/ppformulanet_s/fast/prep.onnx"
-fetch_verified "ppformulanet_s_fast_step_batched.onnx" "$OUT/formula/ppformulanet_s/fast/step_batched.onnx"
-fetch_verified "ppformulanet_s_trt.onnx"               "$OUT/formula/ppformulanet_s/inference_trt.onnx"
-fetch_verified "ppformulanet_s_tokenizer.json"         "$OUT/formula/ppformulanet_s/tokenizer.json"
-
-# Formula (Chinese swap) — PP-FormulaNet_plus-M (FORMULA_BACKEND=ppformulanet_plus_m).
-# Split graphs live in the model dir (no fast/ subdir); decoder_step_384.onnx is the
-# length-bucket for faster Chinese. Tokenizer is byte-identical to -S, so reuse it.
-mkdir -p "$OUT/formula/ppformulanet_plus_m"
-fetch_verified "ppformulanet_plus_m_encoder.onnx"          "$OUT/formula/ppformulanet_plus_m/encoder.onnx"
-fetch_verified "ppformulanet_plus_m_prep.onnx"             "$OUT/formula/ppformulanet_plus_m/prep.onnx"
-fetch_verified "ppformulanet_plus_m_decoder_step.onnx"     "$OUT/formula/ppformulanet_plus_m/decoder_step.onnx"
-fetch_verified "ppformulanet_plus_m_decoder_step_384.onnx" "$OUT/formula/ppformulanet_plus_m/decoder_step_384.onnx"
-cp "$OUT/formula/ppformulanet_s/tokenizer.json" "$OUT/formula/ppformulanet_plus_m/tokenizer.json"
 
 # PP-LCNet_x1_0_doc_ori (~6.5 MB) — OPTIONAL autorotate (?autorotate=1). Lives on
 # the pdf-page-images variant release, not the base bundle; sha pinned here so the
@@ -158,18 +110,128 @@ cp "$OUT/formula/ppformulanet_s/tokenizer.json" "$OUT/formula/ppformulanet_plus_
 DOC_ORI_RELEASE_URL="${DOC_ORI_RELEASE_URL:-https://github.com/aiptimizer/TurboOCR/releases/download/models-v2.4.0-pdf-page-images}"
 DOC_ORI_RELEASE_URL_FALLBACK="${DOC_ORI_RELEASE_URL_FALLBACK:-}"
 DOC_ORI_SHA256="96e898f047a0e460ba0652e9afb8c874e53872821cfd7a3fec53a5ab62df92f0"
-echo "  doc_ori.onnx -> $OUT/doc_ori.onnx (optional)"
-if fetch_asset "doc_ori.onnx" "$OUT/doc_ori.onnx.part" \
-       "$DOC_ORI_RELEASE_URL" "$DOC_ORI_RELEASE_URL_FALLBACK" \
-   && [[ "$(sha256sum "$OUT/doc_ori.onnx.part" | awk '{print $1}')" == "$DOC_ORI_SHA256" ]]; then
-  mv "$OUT/doc_ori.onnx.part" "$OUT/doc_ori.onnx"
-else
-  echo "    WARN: doc_ori.onnx unavailable or checksum mismatch — skipping." >&2
-  echo "          autorotate (?autorotate=1) will be disabled; core pipeline unaffected." >&2
-  rm -f "$OUT/doc_ori.onnx.part"
+
+# Match resolve_model: OCR_LANG only aliases retained scripts. They share
+# medium's detector; small and medium share a dictionary.
+langs=(greek eslav arabic korean thai)
+tiers=(medium small tiny)
+det= rec= dict= cls= layout= layout_trt= table= decoder= table_dict= formula= tokenizer=
+cpu=0
+if [[ $slim == 1 ]]; then
+  model=${OCR_MODEL:-}
+  if [[ -z $model ]]; then
+    model=tiny
+    for lang in "${langs[@]}"; do
+      if [[ ${OCR_LANG:-} == "$lang" ]]; then model=$lang; fi
+    done
+  fi
+  case "$model" in
+    tiny|medium|small) tiers=("$model"); langs=() ;;
+    greek|eslav|arabic|korean|thai) tiers=(); langs=("$model") ;;
+    *) echo "ERROR: unknown OCR_MODEL: $model" >&2; exit 1 ;;
+  esac
+  if [[ ${1:-} == *turboocr-cpu-server ]]; then
+    cpu=1
+    det=${DET_MODEL:-} rec=${REC_MODEL:-} cls=${CLS_MODEL:-}
+  else
+    det=${DET_ONNX:-} rec=${REC_ONNX:-} cls=${CLS_ONNX:-}
+    layout_trt=${LAYOUT_TRT:-}
+  fi
+  dict=${REC_DICT:-}
+  layout=${LAYOUT_ONNX:-${LAYOUT_MODEL:-}}
+  disabled=${DISABLE_LAYOUT:-0}
+  case ${disabled,,} in 1|true|yes|on) layout=disabled ;; esac
+  for arg in "$@"; do
+    case $arg in
+      --det-onnx|--det-onnx=*) det=explicit ;;
+      --cls-onnx|--cls-onnx=*) cls=explicit ;;
+      --layout-onnx|--layout-onnx=*|--layout-trt|--layout-trt=*) layout=explicit ;;
+    esac
+  done
+  table=${TABLE_BACKEND:-none}
+  if [[ -n ${TABLE_SLANEXT_ENCODER_ONNX:-} ]]; then table=explicit; fi
+  decoder=${TABLE_SLANEXT_DECODER_BIN:-} table_dict=${TABLE_SLANEXT_DICT:-}
+  formula=${FORMULA_BACKEND:-none}
+  if [[ -n ${FORMULA_ONNX:-} ]]; then formula=explicit; fi
+  tokenizer=${FORMULA_TOKENIZER:-}
 fi
 
-rm -f "$SUMS_FILE"  # not shipped in image
-echo ""
-echo "[fetch_release_models] baked:"
-find "$OUT" -type f -printf "  %-40p  %s bytes\n" | sort
+for tier in "${tiers[@]}"; do
+  suffix=_$tier keys=keys.txt
+  if [[ $tier == medium ]]; then suffix=; fi
+  if [[ $tier == tiny ]]; then keys=keys_tiny.txt; fi
+  [[ -n $det ]] || fetch_verified "det$suffix.onnx" "$OUT/det$suffix.onnx"
+  [[ -n $rec ]] || fetch_verified "rec$suffix.onnx" "$OUT/rec$suffix.onnx"
+  if [[ -z $dict && ( $tier != small || $slim == 1 ) ]]; then
+    fetch_verified "$keys" "$OUT/$keys"
+  fi
+done
+for lang in "${langs[@]}"; do
+  if [[ $slim == 1 && -z $det ]]; then fetch_verified det.onnx "$OUT/det.onnx"; fi
+  [[ -n $rec ]] || fetch_verified "rec-$lang.onnx" "$OUT/rec/$lang/rec.onnx"
+  [[ -n $dict ]] || fetch_verified "dict-$lang.txt" "$OUT/rec/$lang/dict.txt"
+done
+
+# Both servers require a classifier file even with DISABLE_ANGLE_CLS=1.
+if [[ -z $cls || $cls == x0_25 ]]; then fetch_verified cls.onnx "$OUT/cls.onnx"; fi
+if [[ $slim != 1 || $cls == x1_0 ]]; then
+  if ! fetch_verified cls_x1_0.onnx "$OUT/cls_x1_0.onnx" "$CLS_X1_0_SHA256" \
+      "$CLS_X1_0_RELEASE_URL" "$CLS_X1_0_RELEASE_URL_FALLBACK"; then
+    if [[ $slim == 1 ]]; then exit 1; fi
+    echo 'WARN: optional cls_x1_0.onnx unavailable' >&2
+  fi
+fi
+if [[ -z $layout && -z $layout_trt ]]; then
+  fetch_verified layout.onnx "$OUT/layout/layout.onnx"
+fi
+
+if [[ $slim != 1 || $table == slanext ]]; then
+  dir=$OUT/table/slanext_encoder
+  fetch_verified slanext_wired_encoder.onnx "$dir/SLANeXt_wired_encoder.onnx"
+  [[ -n $decoder ]] || fetch_verified slanext_wired_decoder.bin "$dir/SLANeXt_wired_decoder.bin"
+  [[ -n $table_dict ]] || fetch_verified slanext_dict_infer.txt "$dir/SLANeXt_dict_infer.txt"
+fi
+
+s=$OUT/formula/ppformulanet_s
+m=$OUT/formula/ppformulanet_plus_m
+if [[ $slim != 1 || $formula == ppformulanet_s || $formula == auto ]]; then
+  if [[ $slim != 1 || $cpu == 0 ]]; then
+    fetch_verified ppformulanet_s_fast_encoder.onnx "$s/fast/encoder.onnx"
+    fetch_verified ppformulanet_s_fast_prep.onnx "$s/fast/prep.onnx"
+    fetch_verified ppformulanet_s_fast_step_batched.onnx "$s/fast/step_batched.onnx"
+  fi
+  if [[ $slim != 1 || $cpu == 1 ]]; then
+    fetch_verified ppformulanet_s_trt.onnx "$s/inference_trt.onnx"
+  fi
+  [[ -n $tokenizer ]] || fetch_verified ppformulanet_s_tokenizer.json "$s/tokenizer.json"
+fi
+if [[ $slim != 1 || $formula == ppformulanet_plus_m || $formula == auto ]]; then
+  for graph in encoder prep decoder_step decoder_step_384; do
+    fetch_verified "ppformulanet_plus_m_$graph.onnx" "$m/$graph.onnx"
+  done
+  # Both engines use the same tokenizer; auto always loads the plus-M sibling.
+  if [[ $slim != 1 ]]; then
+    cp "$s/tokenizer.json" "$m/tokenizer.json"
+  elif [[ ! -s $m/tokenizer.json && ( -z $tokenizer || $formula == auto ) ]]; then
+    if [[ -s $s/tokenizer.json ]]; then
+      part=$(mktemp "$m/tokenizer.json.part.XXXXXXXX")
+      cp -p "$s/tokenizer.json" "$part"
+      mv "$part" "$m/tokenizer.json"
+      part=
+    else
+      fetch_verified ppformulanet_s_tokenizer.json "$m/tokenizer.json"
+    fi
+  fi
+fi
+
+if [[ $slim != 1 || -z ${DOC_ORI_ONNX:-} ]]; then
+  if ! fetch_verified doc_ori.onnx "$OUT/doc_ori.onnx" "$DOC_ORI_SHA256" \
+      "$DOC_ORI_RELEASE_URL" "$DOC_ORI_RELEASE_URL_FALLBACK"; then
+    echo 'WARN: optional doc_ori.onnx unavailable, autorotate disabled' >&2
+  fi
+fi
+if [[ $slim != 1 ]]; then
+  cleanup
+  echo '[fetch_release_models] baked:'
+  find "$OUT" -type f -printf "  %-40p  %s bytes\n" | sort
+fi

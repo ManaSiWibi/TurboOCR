@@ -43,7 +43,7 @@ mkdir -p "${REC_DIR}"
 # Atomic download + SHA256 verification against the release's SHA256SUMS.
 fetch_verified() {
   local asset=$1 target=$2
-  if [[ -f "$target" ]]; then
+  if [[ -s "$target" ]]; then
     echo "  $(basename "$target") exists, skipping"
     return 0
   fi

@@ -2,15 +2,18 @@
 #
 #   docker compose -f docker-compose.v4.yml up -d
 #
-# The first start downloads the V4 layout model and builds the TensorRT engines
-# (several minutes); both are kept in the volume. Add --build to compile from
-# this repository instead of pulling the image.
+# Build the runtime locally. Only the app and scripts come from GHCR.
+# Rebuild with --build when switching app versions.
 services:
   turboocr:
-    image: ${TURBOOCR_IMAGE:-ghcr.io/manasiwibi/turboocr:v4-autofetch}
+    image: turboocr-local:v4-slim
+    pull_policy: build
     build:
       context: .
       dockerfile: docker/Dockerfile.gpu
+      target: slim
+      args:
+        APP_IMAGE: ${TURBOOCR_IMAGE:-ghcr.io/manasiwibi/turboocr:v4-app-24ef85d}
     restart: unless-stopped
     entrypoint: ["/app/scripts/entrypoint.sh"]
     command: ["./build/turboocr-server"]

@@ -14,7 +14,8 @@
 #   curl -sI -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
 #     -H "Authorization: Bearer $(curl -s 'https://nvcr.io/proxy_auth?scope=repository:nvidia/tensorrt:pull&service=nvcr.io' | jq -r .token)" \
 #     https://nvcr.io/v2/nvidia/tensorrt/manifests/26.12-py3 | grep -i docker-content-digest
-FROM nvcr.io/nvidia/tensorrt:26.12-py3@sha256:7507f8c6eab2b8bd307fd338d7bceca792047f7cd628bf3b2498202000cd6bee
+ARG APP_IMAGE=payload
+FROM nvcr.io/nvidia/tensorrt:26.12-py3@sha256:7507f8c6eab2b8bd307fd338d7bceca792047f7cd628bf3b2498202000cd6bee AS dependencies
 
 # Target architecture, set automatically by `docker buildx` (amd64 | arm64).
 # The nvcr TensorRT base image is multi-arch, so the right CUDA/TRT stack is
@@ -102,6 +103,7 @@ WORKDIR /app
 
 # Layered COPY so runtime edits (entrypoint.sh, download_models.sh, docker/
 # configs, models/, README) don't invalidate the expensive C++ build layers.
+FROM dependencies AS compiler
 COPY CMakeLists.txt ./
 COPY cmake/ cmake/
 COPY proto/ proto/
@@ -126,6 +128,34 @@ RUN mkdir -p build && cd build && \
     CXX=g++-15 CUDAHOSTCXX=g++-15 cmake .. -DTENSORRT_DIR=${TRT_DIR} -DFETCH_MODELS=OFF -DTURBO_BUILD_FASTPDF2PNG=OFF && \
     make -j$(nproc)
 
+# Publish only this target. It is an artifact, not a standalone server.
+FROM scratch AS payload
+COPY --from=compiler /app/build/turboocr-server /app/build/turboocr-server
+COPY docker/nginx.conf.template /app/docker/
+COPY scripts/entrypoint.sh scripts/download_models.sh scripts/fetch_release_models.sh /app/scripts/
+
+# Resolve the payload on the user's machine. BuildKit skips compiler when
+# APP_IMAGE names a published artifact instead of the local payload stage.
+FROM ${APP_IMAGE} AS application
+FROM dependencies AS runtime-deps
+COPY scripts/install_fastpdf2png.sh scripts/install_pdfium.sh scripts/
+RUN bash scripts/install_fastpdf2png.sh && cp bin/libpdfium.so /usr/lib/ && ldconfig
+COPY docker/collect-runtime.sh /tmp/
+RUN --mount=from=application,source=/app/build,target=/app/build bash /tmp/collect-runtime.sh
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS slim
+ENV TURBO_SLIM=1 NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility
+WORKDIR /app
+COPY --from=runtime-deps /runtime/ /
+RUN ldconfig && useradd -m -s /bin/bash ocr && mkdir -p /var/lib/nginx /var/log/nginx /app/uploads /home/ocr/.cache/turbo-ocr/models && \
+    chown -R ocr:ocr /app/uploads /home/ocr/.cache && ln -s /home/ocr/.cache/turbo-ocr/models /app/models
+COPY --from=application /app/ /app/
+EXPOSE 8000 50051
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30m --retries=3 CMD curl -sf http://localhost:8000/health || exit 1
+ENTRYPOINT ["/app/scripts/entrypoint.sh"]
+CMD ["./build/turboocr-server"]
+
+FROM compiler AS full
 # Runtime-only layers — edits here do not trigger a rebuild.
 COPY docker/ docker/
 COPY scripts/entrypoint.sh scripts/download_models.sh scripts/fetch_release_models.sh scripts/

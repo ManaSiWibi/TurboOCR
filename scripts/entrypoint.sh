@@ -16,7 +16,12 @@ set -euo pipefail
 RETAINED_SCRIPTS="arabic eslav greek korean thai"
 
 SELECTED_SCRIPT="${OCR_MODEL:-${OCR_LANG:-}}"
-if [[ -n "${SELECTED_SCRIPT}" ]] && grep -qw "${SELECTED_SCRIPT}" <<<"${RETAINED_SCRIPTS}"; then
+if [[ "${TURBO_SLIM:-}" == 1 ]]; then
+  # /app/models is a symlink into the persistent cache. Its target may not
+  # exist on first boot (in particular with an empty host bind mount).
+  mkdir -p /home/ocr/.cache/turbo-ocr/models
+  OUT=/app/models bash /app/scripts/fetch_release_models.sh "$@"
+elif [[ -n "${SELECTED_SCRIPT}" ]] && grep -qw "${SELECTED_SCRIPT}" <<<"${RETAINED_SCRIPTS}"; then
   REC_ONNX="/app/models/rec/${SELECTED_SCRIPT}/rec.onnx"
   if [[ ! -f "${REC_ONNX}" ]]; then
     echo "[entrypoint] ${SELECTED_SCRIPT} rec bundle missing, fetching…"
@@ -36,7 +41,11 @@ fi
 # start and keeps it in the cache volume. The revision is pinned: a later
 # upstream re-export is a different graph. LAYOUT_V4_URL points at a mirror of
 # the same file. An explicit LAYOUT_ONNX that already exists is used as is.
-if [[ "${LAYOUT_MODEL:-}" == "v4" ]]; then
+layout_disabled=${DISABLE_LAYOUT:-0}
+if [[ ${TURBO_SLIM:-} == 1 && ${LAYOUT_MODEL:-} == v4 &&
+      ( ${layout_disabled,,} =~ ^(1|true|yes|on)$ || ( ${1:-} != *turboocr-cpu-server && -n ${LAYOUT_TRT:-} ) ) ]]; then
+  echo '[entrypoint] layout ONNX not needed'
+elif [[ "${LAYOUT_MODEL:-}" == "v4" ]]; then
   LAYOUT_ONNX="${LAYOUT_ONNX:-/home/ocr/.cache/turbo-ocr/models/layout_v4.onnx}"
   export LAYOUT_ONNX
   if [[ ! -f "$LAYOUT_ONNX" ]]; then
@@ -44,15 +53,15 @@ if [[ "${LAYOUT_MODEL:-}" == "v4" ]]; then
     sha=88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a
     echo "[entrypoint] downloading PP-DocLayoutV4 (137 MB) from $url"
     mkdir -p "$(dirname "$LAYOUT_ONNX")"
-    part="${LAYOUT_ONNX}.part"
+    part=$(mktemp "${LAYOUT_ONNX}.part.XXXXXXXX")
     if ! wget -nv --tries=3 --timeout=60 --retry-connrefused "$url" -O "$part" \
         || ! echo "$sha  $part" | sha256sum -c --status; then
       rm -f "$part"
       echo "[entrypoint] FATAL: PP-DocLayoutV4 download failed or checksum mismatch" >&2
       exit 1
     fi
+    chmod 0644 "$part"
     mv "$part" "$LAYOUT_ONNX"
-    chmod 0644 "$LAYOUT_ONNX"
   fi
 elif [[ -n "${LAYOUT_MODEL:-}" ]]; then
   echo "[entrypoint] FATAL: LAYOUT_MODEL must be 'v4' or unset (got: '$LAYOUT_MODEL')" >&2

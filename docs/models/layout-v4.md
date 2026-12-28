@@ -30,9 +30,13 @@ that needs layout. Leaving it unset keeps the server default
 (SHA-256 checked) into its cache volume, so no file has to be mounted. Set
 `LAYOUT_V4_URL` to use a mirror of the same file.
 
-`docker-compose.v4.yml` runs the published image this way. It needs a NVIDIA GPU
-with the NVIDIA Container Toolkit; the first start also builds the TensorRT
-engines and takes several minutes:
+Use a checkout of this repository, Docker Compose with BuildKit, and an NVIDIA
+GPU with the NVIDIA Container Toolkit. The GHCR `v4-app-24ef85d` artifact is
+not a standalone image. Compose downloads the runtime dependencies locally
+(including the large NVIDIA builder), then keeps only runtime files in the
+service image. The first build needs substantial disk space and network access.
+Selected models and TensorRT engines persist in the Compose volume. Set
+`TURBOOCR_IMAGE=payload` to compile from source instead of pulling from GHCR.
 
 ```bash
 docker compose -f docker-compose.v4.yml up -d
