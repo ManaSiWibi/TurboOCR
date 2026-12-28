@@ -56,6 +56,7 @@ so the effective value reported by `--print-config` already folds them in.
 | `DET_LIMIT_TYPE` | per-model (`min`) | Resize policy: `min` grows the shorter side to `DET_LIMIT_SIDE_LEN`; `max` shrinks the longer side. |
 | `DET_LIMIT_SIDE_LEN` | per-model (`64`) | Target side length for the resize policy. |
 | `DET_MAX_SIDE_LIMIT` | per-model (`1280`) | Caps the longer resized side. Official PaddleOCR uses 4000, but that OOMs the pre-allocated pool; `1280` runs the vast majority of documents at native resolution. |
+| `DET_TILE_SPARSE` | `0` | Experimental GPU single-image and PDF OCR: `1` retries pages ≥2000 px long with fewer than 64 detected boxes using overlapping 1024 px tiles. Adds inference time even for blank pages. Keeps the original pass alone above 64 tiles, 8192 candidates or 2048 merged boxes. Does not change PDF DPI, CPU OCR or batch requests. |
 | `DET_MAX_SIDE` | *(derived from `DET_MAX_SIDE_LIMIT`)* | Single-knob override of the TRT engine optimization-profile MAX side. Bounds `[32, 4096]`. Changing it invalidates the cached engine and forces a one-time rebuild. CLI: `--det-max-side`. |
 | `DET_DB_THRESH` | per-model (`0.2`) | DB probability-map binarization threshold. |
 | `DET_BOX_THRESH` | per-model (`0.45`, `0.40` for `tiny`) | Per-box mean-score cutoff. |

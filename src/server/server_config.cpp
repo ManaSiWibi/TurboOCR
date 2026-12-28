@@ -252,6 +252,7 @@ ServerConfig ServerConfig::from_env_and_cli(int argc, char **argv,
   (void)env_choice_strict("DET_LIMIT_TYPE", "min", {"min", "max"}, c.errors);
   (void)env_int_strict("DET_LIMIT_SIDE_LEN", 64, 32, 4096, c.errors);
   (void)env_int_strict("DET_MAX_SIDE_LIMIT", 1280, 32, 4096, c.errors);
+  (void)env_choice_strict("DET_TILE_SPARSE", "0", {"0", "1"}, c.errors);
   (void)env_float_strict("DET_DB_THRESH", 0.2f, 0.001f, 1.0f, c.errors);
   (void)env_float_strict("DET_BOX_THRESH", 0.45f, 0.001f, 1.0f, c.errors);
   (void)env_float_strict("DET_UNCLIP", 1.4f, 0.1f, 10.0f, c.errors);

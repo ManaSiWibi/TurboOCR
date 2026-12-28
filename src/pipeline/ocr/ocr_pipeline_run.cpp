@@ -14,6 +14,7 @@
 #include "turbo_ocr/common/log/logger.h"
 #include "turbo_ocr/common/log/timing.h"
 #include "turbo_ocr/decode/gpu_image.h"
+#include "turbo_ocr/detection/tiled_retry.h"
 #include "turbo_ocr/recognition/gpu_word_placer.h"
 #include "turbo_ocr/common/serialization/serialization.h"
 #include "turbo_ocr/formula/routing/auto_cjk_formula.h"
@@ -135,7 +136,7 @@ OcrPipelineResult OcrPipeline::run_with_layout(const cv::Mat &img,
   try {
     gpu_img = upload_image(img, stream, timer);
     timer.gpu_start("detection_inference");
-    boxes = det_->run(gpu_img, img.rows, img.cols, stream);
+    boxes = turbo_ocr::detection::detect_page(*det_, gpu_img, stream);
     timer.gpu_stop();
   } catch (const turbo_ocr::CudaError &e) {
     // Surface any async fault, then: a STICKY fault poisons the context for every future
@@ -375,7 +376,7 @@ OcrPipelineResult OcrPipeline::run_with_layout(GpuImage gpu_img,
   std::vector<Box> boxes;
   try {
     timer.gpu_start("detection_inference");
-    boxes = det_->run(gpu_img, gpu_img.rows, gpu_img.cols, stream);
+    boxes = turbo_ocr::detection::detect_page(*det_, gpu_img, stream);
     timer.gpu_stop();
   } catch (const turbo_ocr::CudaError &e) {
     cudaStreamSynchronize(stream);

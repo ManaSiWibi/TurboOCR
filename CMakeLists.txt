@@ -322,6 +322,7 @@ add_executable(turbo_ocr_tests
     tests/decode/test_host_image_pool.cpp
     src/decode/host_image_pool.cpp
     tests/pipeline/test_pipeline_detail.cpp
+    tests/pipeline/test_tiled_retry.cpp
     tests/pdf/test_pdf_mode_strict.cpp
     tests/common/test_serialization_escape.cpp
     tests/common/test_logger_bounds.cpp
