@@ -42,7 +42,7 @@ ORT dropped in manually.
 
 ## Drogon HTTP framework
 
-Pinned to **v1.9.12**, built from source — there is no Arch package.
+Pinned to **v1.9.14**, built from source — there is no Arch package.
 `install_native.sh:48-66` clones the upstream repo into a tempdir,
 configures with every optional ORM / Redis / SQLite backend disabled,
 and `sudo cmake --install build`s into `/usr/local`.
@@ -156,7 +156,7 @@ missing.
 
 For a no-GPU build pass `-DUSE_CPU_ONLY=ON` and target
 `turboocr-cpu-server`; that build does **not** need TensorRT (only
-ONNX Runtime 1.22.0, which CMake fetches on demand if not already in
+ONNX Runtime 1.32.0, which CMake fetches on demand if not already in
 `/usr/local/lib`).
 
 ```bash
@@ -180,7 +180,7 @@ links or runs them on another architecture:
 
 - **PDFium**: CMake reads the vendored library's ELF header; when it is not the
   target's, it fetches `pdfium-linux-arm64.tgz` of the pinned release
-  (`chromium/7857`, from `bblanchon/pdfium-binaries`) into
+  (`chromium/8230`, from `bblanchon/pdfium-binaries`) into
   `build/_deps/pdfium-linux-arm64/` and verifies its SHA-256 before use. The
   configure log says which SDK was chosen (`-- PDFium: … (fetched …)`).
 - **fastpdf2png**: built from its pinned commit with the same compiler as the
@@ -208,7 +208,7 @@ Notes for this platform:
   configure step stops with the exact commands; in short:
 
     ```bash
-    git clone --depth 1 -b v1.27.0 https://github.com/microsoft/onnxruntime
+    git clone --depth 1 -b v1.32.0 https://github.com/microsoft/onnxruntime
     cd onnxruntime
     ./build.sh --config Release --build_shared_lib --parallel --skip_tests \
                --use_cuda --cuda_home /usr/local/cuda-13.0 --cudnn_home /usr

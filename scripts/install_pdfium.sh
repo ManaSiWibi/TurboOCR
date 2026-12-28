@@ -52,12 +52,12 @@ fi
 # Pinned to a concrete bblanchon tag (not the moving `latest`) so a clean-room
 # build is reproducible and the SHA256 below stays valid. Override PDFIUM_RELEASE
 # to bump; if you do, also update PDFIUM_SHA256_<ARCH> or pass PDFIUM_SHA256.
-PDFIUM_RELEASE="${PDFIUM_RELEASE:-chromium/7857}"
+PDFIUM_RELEASE="${PDFIUM_RELEASE:-chromium/8230}"
 
 # Per-arch SHA256 of pdfium-linux-<arch>.tgz for the pinned release above.
 # An explicit PDFIUM_SHA256 env overrides these (e.g. when bumping the tag).
-PDFIUM_SHA256_X64="2ad1fd4237cd491201ac74a72388199b9dcf546c5cb02d8fea700725a1b80541"
-PDFIUM_SHA256_ARM64="0e24373e73c50759136196c0078db8656860c8d03a10b2cb4a2e7b72d8068e35"
+PDFIUM_SHA256_X64="c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8"
+PDFIUM_SHA256_ARM64="2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842"
 
 if [ "$PDFIUM_RELEASE" = "latest" ]; then
   URL="https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-${PDFIUM_ARCH}.tgz"

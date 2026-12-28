@@ -9,6 +9,7 @@
 
 #include <NvInfer.h>
 #include <cuda_runtime.h>
+#include "turbo_ocr/common/cuda/cuda_ptr.h"
 
 namespace turbo_ocr::engine {
 
@@ -135,6 +136,11 @@ private:
   std::vector<std::string> input_names_;
   std::vector<std::string> output_names_;
 
+#if NV_TENSORRT_MAJOR >= 11
+  void prepare_scratch();
+  CudaPtr<unsigned char> scratch_;
+  size_t scratch_bytes_ = 0;
+#endif
   std::unique_ptr<nvinfer1::IExecutionContext> context_;
 
   nvinfer1::Dims last_input_dims_{};

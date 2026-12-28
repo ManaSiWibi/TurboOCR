@@ -16,12 +16,12 @@
 # Base image pinned by the MULTI-ARCH INDEX digest (NOT a single-arch manifest)
 # so `docker buildx --platform linux/arm64` resolves the arm64 variant. Pinning
 # an amd64 manifest digest here silently forces amd64 on arm64 builds. Refresh:
-#   docker pull ubuntu:24.04 && docker inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}'
+#   docker pull ubuntu:26.04 && docker inspect ubuntu:26.04 --format '{{index .RepoDigests 0}}'
 # (the digest printed by `docker pull` is the index digest).
-FROM ubuntu:24.04@sha256:786a8b558f7be160c6c8c4a54f9a57274f3b4fb1491cf65146521ae77ff1dc54
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 # Target architecture, set automatically by `docker buildx` (amd64 | arm64).
-# ubuntu:24.04 is multi-arch; the ONNX Runtime + PDFium steps below pick the
+# ubuntu:26.04 is multi-arch; the ONNX Runtime + PDFium steps below pick the
 # matching builds. Build aarch64 with:
 #   docker buildx build --platform linux/arm64 -f docker/Dockerfile.cpu -t turbo-ocr-cpu .
 ARG TARGETARCH
@@ -58,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Drogon HTTP framework (async, epoll-based — replaces Crow)
 RUN cd /tmp && \
-    git clone --depth 1 --branch v1.9.12 https://github.com/drogonframework/drogon.git && \
+    git clone --depth 1 --branch v1.9.14 https://github.com/drogonframework/drogon.git && \
     cd drogon && \
     git submodule update --init && \
     mkdir build && cd build && \
@@ -72,11 +72,11 @@ RUN cd /tmp && \
 # Pinned tarball SHA256 — must match ORT_VERSION below. To refresh after a
 # version bump, recompute via:
 #   curl -sL https://github.com/microsoft/onnxruntime/releases/download/v<NEW>/onnxruntime-linux-x64-<NEW>.tgz | sha256sum
-ARG ORT_VERSION=1.22.0
-ARG ORT_SHA256=8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3
+ARG ORT_VERSION=1.32.0
+ARG ORT_SHA256=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
 # The aarch64 tarball has a different hash; override with --build-arg
 # ORT_SHA256_ARM64=... after an ORT_VERSION bump (empty = download without checksum).
-ARG ORT_SHA256_ARM64=bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702
+ARG ORT_SHA256_ARM64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
 RUN cd /tmp && \
     case "${TARGETARCH:-amd64}" in \
       arm64) ORT_ARCH=aarch64; ORT_SHA=${ORT_SHA256_ARM64} ;; \

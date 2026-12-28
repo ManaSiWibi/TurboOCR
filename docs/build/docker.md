@@ -2,14 +2,14 @@
 
 !!! abstract "TL;DR"
     Two images, both built from the same source tree. The **GPU image**
-    (`docker/Dockerfile.gpu`) targets `nvcr.io/nvidia/tensorrt:26.03-py3`
+    (`docker/Dockerfile.gpu`) targets `nvcr.io/nvidia/tensorrt:26.12-py3`
     with full CUDA + TensorRT support (~10 GB). The **CPU image**
     (`docker/Dockerfile.cpu`) targets `ubuntu:24.04` with ONNX Runtime
     only (~500 MB). Both expose **8000** (HTTP) and **50051** (gRPC).
 
 | File | Image tag | Base | Runtime |
 |---|---|---|---|
-| `docker/Dockerfile.gpu` | `turbo-ocr`     | `nvcr.io/nvidia/tensorrt:26.03-py3` (digest-pinned) | CUDA + TensorRT |
+| `docker/Dockerfile.gpu` | `turbo-ocr`     | `nvcr.io/nvidia/tensorrt:26.12-py3` (digest-pinned) | CUDA + TensorRT |
 | `docker/Dockerfile.cpu` | `turbo-ocr-cpu` | `ubuntu:24.04` (digest-pinned)                       | ONNX Runtime    |
 
 ## GPU image
@@ -55,10 +55,10 @@ manifest:
    libwebp-dev libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc
    libjsoncpp-dev uuid-dev zlib1g-dev libssl-dev libc-ares-dev git wget
    curl gettext-base`.
-2. Drogon v1.9.12 from source (same flags as the native build).
-3. CMake 3.31.6 from upstream tarball — the base image's 3.24 doesn't
+2. Drogon v1.9.14 from source (same flags as the native build).
+3. CMake 4.5.2 from upstream tarball — the base image's 3.24 doesn't
    support CUDA C++20.
-4. ONNX Runtime 1.22.0 — pinned SHA256 verified before extraction.
+4. ONNX Runtime 1.32.0 — pinned SHA256 verified before extraction.
 5. Source COPY (`CMakeLists.txt proto/ include/ src/ tools/
    third_party/ tests/`).
 6. `install_pdfium.sh` then `install_fastpdf2png.sh` for the PDFium-backed PDF
@@ -91,7 +91,7 @@ nginx, then execs the CMD.
 | Arg | Default | Effect |
 |---|---|---|
 | `TARGETARCH` | host arch | Set automatically by `docker buildx` (`amd64` / `arm64`); selects the matching ONNX Runtime + PDFium binaries. |
-| `ORT_VERSION` | `1.22.0` | ONNX Runtime C++ SDK version baked in. |
+| `ORT_VERSION` | `1.32.0` | ONNX Runtime C++ SDK version baked in. |
 
 All model weights (every tier + language + table/formula) are fetched from the
 GitHub Release at build time, so there is no language-bundle build arg.

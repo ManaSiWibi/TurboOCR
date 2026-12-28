@@ -17,7 +17,7 @@ set(TURBO_PDFIUM_DIR "" CACHE PATH
 # Plain variable so a bump here takes effect on an existing build directory;
 # -DTURBO_PDFIUM_RELEASE=<tag> (with -DTURBO_PDFIUM_SHA256) still overrides it.
 if(NOT DEFINED TURBO_PDFIUM_RELEASE)
-  set(TURBO_PDFIUM_RELEASE "chromium/7857")  # bblanchon/pdfium-binaries release; keep in sync with scripts/install_pdfium.sh
+  set(TURBO_PDFIUM_RELEASE "chromium/8230")  # bblanchon/pdfium-binaries release; keep in sync with scripts/install_pdfium.sh
 endif()
 set(TURBO_PDFIUM_SHA256 "" CACHE STRING
     "SHA-256 of pdfium-linux-<arch>.tgz for TURBO_PDFIUM_RELEASE (empty: the recorded hash of the pinned release)")
@@ -60,14 +60,14 @@ else()
   else()
     if(TURBO_ARCH STREQUAL "x64")
       set(_turbo_pdfium_url_arch "x64")
-      set(_turbo_pdfium_hash "2ad1fd4237cd491201ac74a72388199b9dcf546c5cb02d8fea700725a1b80541")
+      set(_turbo_pdfium_hash "c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8")
     else()
       set(_turbo_pdfium_url_arch "arm64")
-      set(_turbo_pdfium_hash "0e24373e73c50759136196c0078db8656860c8d03a10b2cb4a2e7b72d8068e35")
+      set(_turbo_pdfium_hash "2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842")
     endif()
     if(TURBO_PDFIUM_SHA256)
       set(_turbo_pdfium_hash "${TURBO_PDFIUM_SHA256}")
-    elseif(NOT TURBO_PDFIUM_RELEASE STREQUAL "chromium/7857")
+    elseif(NOT TURBO_PDFIUM_RELEASE STREQUAL "chromium/8230")
       message(FATAL_ERROR "TURBO_PDFIUM_RELEASE=${TURBO_PDFIUM_RELEASE} has no recorded hash; pass "
                           "-DTURBO_PDFIUM_SHA256=<sha256 of pdfium-linux-${_turbo_pdfium_url_arch}.tgz>")
     endif()

@@ -384,17 +384,17 @@ if(USE_CPU_ONLY)
         HINTS /usr/local/include ${_ort_tp_inc})
     if(NOT ONNXRUNTIME_LIB OR NOT ONNXRUNTIME_INCLUDE_DIR)
         include(FetchContent)
-        set(ORT_VERSION "1.22.0" CACHE STRING "ONNX Runtime version to fetch")
+        set(ORT_VERSION "1.32.0" CACHE STRING "ONNX Runtime version to fetch")
         # SHA256 of onnxruntime-linux-<arch>-${ORT_VERSION}.tgz, per architecture
         # (the same values docker/Dockerfile.cpu pins). Bumping ORT_VERSION means
         # passing -DORT_SHA256=... for the new tarball; an empty hash is a hard
         # error rather than a silent unverified download — set
         # ALLOW_UNVERIFIED_ORT=ON to override.
         if(TURBO_ARCH STREQUAL "x64")
-            set(ORT_SHA256 "8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3"
+            set(ORT_SHA256 "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
                 CACHE STRING "ONNX Runtime tarball SHA256")
         else()
-            set(ORT_SHA256 "bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702"
+            set(ORT_SHA256 "81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939"
                 CACHE STRING "ONNX Runtime aarch64 tarball SHA256")
         endif()
         set(_ort_url "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${TURBO_ORT_URL_ARCH}-${ORT_VERSION}.tgz")
@@ -619,8 +619,8 @@ else()
         # gpu_cuda13 release asset — the plain tarball is CPU-only and would
         # break the formula backends at runtime). Same pin as Dockerfile.gpu.
         include(FetchContent)
-        set(ORT_GPU_VERSION "1.27.0" CACHE STRING "ONNX Runtime (GPU/CUDA-13) version to fetch")
-        set(ORT_GPU_SHA256 "1a3227e1dc2f53d9f877c93278af500b15e26d99aa5ade877692138b3ab7d351"
+        set(ORT_GPU_VERSION "1.32.0" CACHE STRING "ONNX Runtime (GPU/CUDA-13) version to fetch")
+        set(ORT_GPU_SHA256 "f7f4bdaa2db5edd0652e9c205f2cba18317f74af3bf2fdeefa34b5af160f10f0"
             CACHE STRING "onnxruntime-linux-x64-gpu_cuda13 tarball SHA256")
         message(STATUS "ONNX Runtime not found; fetching v${ORT_GPU_VERSION} (x64, CUDA 13)")
         FetchContent_Declare(onnxruntime_gpu_prebuilt

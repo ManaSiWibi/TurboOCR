@@ -159,7 +159,12 @@ bool TrtEngine::load() {
     return false;
   }
 
+#if NV_TENSORRT_MAJOR >= 11
+  context_.reset(engine_->createExecutionContext(
+      nvinfer1::ExecutionContextAllocationStrategy::kUSER_MANAGED));
+#else
   context_.reset(engine_->createExecutionContext());
+#endif
   if (!context_) [[unlikely]] {
     std::cerr << std::format("[TRT] Failed to create execution context: {}", model_path_) << '\n';
     return false;
@@ -197,6 +202,22 @@ static constexpr bool dims_equal(const nvinfer1::Dims &a, const nvinfer1::Dims &
   return true;
 }
 
+#if NV_TENSORRT_MAJOR >= 11
+// Reserving the profile maximum for det and rec alone costs 4.7 GB on TRT 11.
+// Keep a high-water mark per context, separate from captured graph arenas.
+void TrtEngine::prepare_scratch() {
+  const size_t needed = context_->updateDeviceMemorySizeForShapes();
+  if (needed > scratch_bytes_) {
+    last_input_dims_ = {};
+    scratch_ = {};
+    scratch_bytes_ = 0;
+    scratch_ = CudaPtr<unsigned char>(needed);
+    scratch_bytes_ = needed;
+  }
+  context_->setDeviceMemoryV2(scratch_.get(), scratch_bytes_);
+}
+#endif
+
 bool TrtEngine::infer_dynamic(const nvinfer1::Dims &input_dims,
                               cudaStream_t stream) {
   if (!context_) [[unlikely]]
@@ -210,6 +231,9 @@ bool TrtEngine::infer_dynamic(const nvinfer1::Dims &input_dims,
                                current_profile_, model_path_) << '\n';
       return false;
     }
+#if NV_TENSORRT_MAJOR >= 11
+    prepare_scratch();
+#endif
     last_input_dims_ = input_dims;
   }
   // PP-DocLayoutV3 (and any future multi-input model) has more than one
@@ -295,6 +319,9 @@ bool TrtEngine::execute(cudaStream_t stream) {
   if (!context_->allInputDimensionsSpecified()) [[unlikely]]
     throw turbo_ocr::InferenceError(
         "input dimensions not all set before enqueueV3 (" + model_path_ + ")");
+#if NV_TENSORRT_MAJOR >= 11
+  prepare_scratch();
+#endif
   if (!context_->enqueueV3(stream)) [[unlikely]] {
     // A sticky fault here (illegal address, ECC, launch failure, …) has
     // poisoned the context for every pipeline in the process — fail-fast

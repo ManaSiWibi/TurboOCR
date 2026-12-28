@@ -9,12 +9,12 @@
 # ============================================================
 
 # Base image pinned by multi-arch manifest digest. To refresh:
-#   docker manifest inspect nvcr.io/nvidia/tensorrt:26.03-py3
+#   docker manifest inspect nvcr.io/nvidia/tensorrt:26.12-py3
 # or for the index digest specifically:
 #   curl -sI -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
 #     -H "Authorization: Bearer $(curl -s 'https://nvcr.io/proxy_auth?scope=repository:nvidia/tensorrt:pull&service=nvcr.io' | jq -r .token)" \
-#     https://nvcr.io/v2/nvidia/tensorrt/manifests/26.03-py3 | grep -i docker-content-digest
-FROM nvcr.io/nvidia/tensorrt:26.03-py3@sha256:ade1b30517b3d66b911a3cd7faf0146484ab8956098abe66b96b944fa36f4861
+#     https://nvcr.io/v2/nvidia/tensorrt/manifests/26.12-py3 | grep -i docker-content-digest
+FROM nvcr.io/nvidia/tensorrt:26.12-py3@sha256:7507f8c6eab2b8bd307fd338d7bceca792047f7cd628bf3b2498202000cd6bee
 
 # Target architecture, set automatically by `docker buildx` (amd64 | arm64).
 # The nvcr TensorRT base image is multi-arch, so the right CUDA/TRT stack is
@@ -49,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Drogon HTTP framework (async, epoll-based — replaces Crow)
 RUN cd /tmp && \
-    git clone --depth 1 --branch v1.9.12 https://github.com/drogonframework/drogon.git && \
+    git clone --depth 1 --branch v1.9.14 https://github.com/drogonframework/drogon.git && \
     cd drogon && \
     git submodule update --init && \
     mkdir build && cd build && \
@@ -60,7 +60,7 @@ RUN cd /tmp && \
     rm -rf /tmp/drogon
 
 # Upgrade cmake (base image has 3.24, need 3.17+ for CUDA C++20)
-ARG CMAKE_VERSION=3.31.6
+ARG CMAKE_VERSION=4.5.2
 RUN cd /tmp && \
     case "${TARGETARCH:-amd64}" in arm64) CM_ARCH=aarch64 ;; *) CM_ARCH=x86_64 ;; esac && \
     wget -q "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${CM_ARCH}.tar.gz" && \
@@ -80,12 +80,12 @@ RUN cd /tmp && \
 # Pinned tarball SHA256 — must match ORT_VERSION below. To refresh after a
 # version bump, recompute via:
 #   curl -sL https://github.com/microsoft/onnxruntime/releases/download/v<NEW>/onnxruntime-linux-x64-gpu_cuda13-<NEW>.tgz | sha256sum
-ARG ORT_VERSION=1.27.0
-ARG ORT_SHA256=1a3227e1dc2f53d9f877c93278af500b15e26d99aa5ade877692138b3ab7d351
+ARG ORT_VERSION=1.32.0
+ARG ORT_SHA256=f7f4bdaa2db5edd0652e9c205f2cba18317f74af3bf2fdeefa34b5af160f10f0
 # aarch64: Microsoft publishes no GPU/CUDA aarch64 tarball, so arm64 gets the
 # CPU asset and the configure-time CUDA-EP gate fails LOUDLY — an arm64 GPU
 # image needs a custom CUDA-enabled ORT dropped into third_party/onnxruntime.
-ARG ORT_SHA256_ARM64=3e4d83ac06924a32a07b6d7f91ce6f852876153fc0bbdf931bf517a140bfbe48
+ARG ORT_SHA256_ARM64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
 RUN cd /tmp && \
     case "${TARGETARCH:-amd64}" in \
       arm64) ORT_PKG=onnxruntime-linux-aarch64-${ORT_VERSION};            ORT_SHA=${ORT_SHA256_ARM64} ;; \
@@ -122,7 +122,8 @@ RUN TARGETARCH=${TARGETARCH} bash scripts/install_fastpdf2png.sh && \
 # triplet, which differs per architecture.
 RUN mkdir -p build && cd build && \
     case "${TARGETARCH:-amd64}" in arm64) TRT_DIR=/usr/lib/aarch64-linux-gnu ;; *) TRT_DIR=/usr/lib/x86_64-linux-gnu ;; esac && \
-    cmake .. -DTENSORRT_DIR=${TRT_DIR} -DFETCH_MODELS=OFF -DTURBO_BUILD_FASTPDF2PNG=OFF && \
+    # Ubuntu 26.04 gRPC/OpenCV require a newer C++ ABI than NGC's default GCC 13.
+    CXX=g++-15 CUDAHOSTCXX=g++-15 cmake .. -DTENSORRT_DIR=${TRT_DIR} -DFETCH_MODELS=OFF -DTURBO_BUILD_FASTPDF2PNG=OFF && \
     make -j$(nproc)
 
 # Runtime-only layers — edits here do not trigger a rebuild.

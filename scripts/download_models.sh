@@ -53,8 +53,11 @@ fetch_verified() {
 
   # Grab the expected hash from SHA256SUMS (download once, cache alongside)
   local sums="${OUT}/SHA256SUMS.release.txt"
-  if [[ ! -f "$sums" ]]; then
-    wget --tries=3 --timeout=15 -nv "${MODELS_RELEASE_URL}/SHA256SUMS.txt" -O "$sums"
+  # -s, and rename only on success: a failed wget leaves an empty -O file that
+  # would otherwise be cached and fail every later run.
+  if [[ ! -s "$sums" ]]; then
+    wget --tries=3 --timeout=15 -nv "${MODELS_RELEASE_URL}/SHA256SUMS.txt" -O "${sums}.part"
+    mv "${sums}.part" "$sums"
   fi
   local expected
   expected=$(awk -v a="$asset" '$2 == a {print $1}' "$sums")

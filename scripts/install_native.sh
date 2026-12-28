@@ -46,7 +46,7 @@ sudo pacman -S --needed --noconfirm cmake opencv protobuf grpc jsoncpp openssl c
 
 # ─── Step 1b: Drogon HTTP framework ────────────────────────────────────────
 
-DROGON_VERSION="v1.9.12"
+DROGON_VERSION="v1.9.14"
 if pkg-config --exists drogon 2>/dev/null; then
     info "Drogon already installed"
 else

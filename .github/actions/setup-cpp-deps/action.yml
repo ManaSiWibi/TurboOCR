@@ -25,9 +25,9 @@ runs:
       run: |
         case "${{ runner.arch }}" in
           X64)   echo "ORT_ARCH=x64"     >> "$GITHUB_ENV"; echo "TARGETARCH=amd64" >> "$GITHUB_ENV"
-                 echo "ORT_SHA256=8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3" >> "$GITHUB_ENV" ;;
+                 echo "ORT_SHA256=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503" >> "$GITHUB_ENV" ;;
           ARM64) echo "ORT_ARCH=aarch64" >> "$GITHUB_ENV"; echo "TARGETARCH=arm64" >> "$GITHUB_ENV"
-                 echo "ORT_SHA256=bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702" >> "$GITHUB_ENV" ;;
+                 echo "ORT_SHA256=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939" >> "$GITHUB_ENV" ;;
           *)     echo "unsupported runner architecture: ${{ runner.arch }}" >&2; exit 1 ;;
         esac
 
@@ -51,15 +51,15 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ github.workspace }}/.cpp-deps
-        key: cppdeps-drogon1.9.12-ort1.22.0-${{ runner.os }}-${{ runner.arch }}
+        key: cppdeps-drogon1.9.14-ort1.32.0-${{ runner.os }}-${{ runner.arch }}
 
-    - name: Build + install Drogon v1.9.12 (into prefix)
+    - name: Build + install Drogon v1.9.14 (into prefix)
       if: steps.deps-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         PREFIX="${{ github.workspace }}/.cpp-deps"
         cd /tmp
-        git clone --depth 1 --branch v1.9.12 https://github.com/drogonframework/drogon.git
+        git clone --depth 1 --branch v1.9.14 https://github.com/drogonframework/drogon.git
         cd drogon && git submodule update --init
         mkdir build && cd build
         cmake .. -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -69,18 +69,18 @@ runs:
         make -j"$(nproc)"
         make install
 
-    - name: Install ONNX Runtime 1.22.0 (into prefix, this runner's architecture)
+    - name: Install ONNX Runtime 1.32.0 (into prefix, this runner's architecture)
       if: steps.deps-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         PREFIX="${{ github.workspace }}/.cpp-deps"
         mkdir -p "$PREFIX/include" "$PREFIX/lib"
         cd /tmp
-        wget -q "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-${ORT_ARCH}-1.22.0.tgz" -O ort.tgz
+        wget -q "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-${ORT_ARCH}-1.32.0.tgz" -O ort.tgz
         echo "${ORT_SHA256}  ort.tgz" | sha256sum -c -
         tar xzf ort.tgz
-        cp -r onnxruntime-linux-${ORT_ARCH}-1.22.0/include/* "$PREFIX/include/"
-        cp onnxruntime-linux-${ORT_ARCH}-1.22.0/lib/libonnxruntime.so* "$PREFIX/lib/"
+        cp -r onnxruntime-linux-${ORT_ARCH}-1.32.0/include/* "$PREFIX/include/"
+        cp onnxruntime-linux-${ORT_ARCH}-1.32.0/lib/libonnxruntime.so* "$PREFIX/lib/"
 
     # Publish the prefix so every later step in the job (and cmake) finds it.
     - name: Export prefix to environment

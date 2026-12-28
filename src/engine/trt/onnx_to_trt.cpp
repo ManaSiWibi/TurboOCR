@@ -7,6 +7,11 @@
 
 #include <NvInfer.h>
 #include <NvOnnxParser.h>
+#if NV_TENSORRT_MAJOR >= 11
+#include <cuda_fp16.h>
+#include <unordered_map>
+#include <vector>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -54,6 +59,58 @@ public:
          p.find(".fp8.") != std::string::npos;
 }
 
+#if NV_TENSORRT_MAJOR >= 11
+// TRT 11 infers precision from the graph. Narrow compute-heavy operations,
+// restoring float at their boundaries so model bindings and sensitive math
+// remain unchanged. TensorRT borrows the converted weights until build ends.
+using HalfWeights = std::vector<std::vector<__half>>;
+static bool mixed_precision(nvinfer1::INetworkDefinition &net, bool v4,
+                            HalfWeights &storage) {
+  using namespace nvinfer1;
+  const auto half_weights = [&](Weights w) -> Weights {
+    if (!w.count) return {DataType::kHALF, nullptr, 0};
+    auto &out = storage.emplace_back(w.count);
+    std::transform(static_cast<const float *>(w.values),
+                   static_cast<const float *>(w.values) + w.count, out.begin(),
+                   [](float x) { return __float2half(x); });
+    return {DataType::kHALF, out.data(), w.count};
+  };
+  const int count = net.getNbLayers();
+  std::unordered_map<ITensor *, ITensor *> restored;
+  for (int i = 0; i < count; ++i) {
+    auto *layer = net.getLayer(i);
+    const auto kind = layer->getType();
+    if (kind != LayerType::kCONVOLUTION &&
+        (v4 || kind != LayerType::kMATRIX_MULTIPLY)) continue;
+    auto *output = layer->getOutput(0);
+    if (output->isNetworkOutput() || output->getType() != DataType::kFLOAT)
+      continue;
+    if (kind == LayerType::kCONVOLUTION) {
+      auto *conv = static_cast<IConvolutionLayer *>(layer);
+      if (conv->getNbInputs() != 1) continue; // dynamic kernel
+      conv->setKernelWeights(half_weights(conv->getKernelWeights()));
+      conv->setBiasWeights(half_weights(conv->getBiasWeights()));
+    }
+    for (int j = 0; j < layer->getNbInputs(); ++j) {
+      auto *cast = net.addCast(*layer->getInput(j), DataType::kHALF);
+      if (!cast) return false;
+      layer->setInput(j, *cast->getOutput(0));
+    }
+    auto *cast = net.addCast(*output, DataType::kFLOAT);
+    if (!cast) return false;
+    restored.emplace(output, cast->getOutput(0));
+  }
+  // Only rewire original consumers, never the new casts themselves.
+  for (int i = 0; i < count; ++i) {
+    auto *layer = net.getLayer(i);
+    for (int j = 0; j < layer->getNbInputs(); ++j) {
+      auto it = restored.find(layer->getInput(j));
+      if (it != restored.end()) layer->setInput(j, *it->second);
+    }
+  }
+  return true;
+}
+#else
 // PP-DocLayoutV4's layer norms are exported as ReduceMean/Pow/Sqrt chains, which
 // overflow in FP16 (hundreds of spurious boxes per page). Keep the float side of
 // the transformer math in FP32 and leave convolutions in FP16. Integer and bool
@@ -82,6 +139,7 @@ static void keep_transformer_math_fp32(nvinfer1::INetworkDefinition &network) {
   }
 }
 
+#endif
 static bool build_engine(const std::string &onnx_path,
                           const std::string &trt_path,
                           const std::string &type) {
@@ -94,7 +152,12 @@ static bool build_engine(const std::string &onnx_path,
   // — reserved for non-det/rec models. Engaged only when the operator explicitly
   // points DET_ONNX/REC_ONNX at a quantized-named file, so it's opt-in and the
   // default FP16 models are unaffected.
+#if NV_TENSORRT_MAJOR >= 11
+  constexpr bool strongly_typed = true;
+  HalfWeights storage;
+#else
   const bool strongly_typed = quantized && type != "det" && type != "rec";
+#endif
   std::cout << "Building TRT engine: " << onnx_path << " -> " << trt_path;
   if (type == "det")
     std::cout << " (det_max_side=" << detail::read_det_effective_max_side() << ")";
@@ -109,11 +172,15 @@ static bool build_engine(const std::string &onnx_path,
   // Weakly-typed FP16 by default (bit 0 clear). Quantized QDQ ONNX needs a
   // strongly-typed network instead (bit 0 = kSTRONGLY_TYPED): TRT then reads
   // precision from the graph and kFP16 must NOT be set (it's rejected).
+#if NV_TENSORRT_MAJOR >= 11
+  constexpr uint32_t net_flags = 0; // always strongly typed
+#else
   const uint32_t net_flags =
       strongly_typed
           ? (1U << static_cast<uint32_t>(
                  nvinfer1::NetworkDefinitionCreationFlag::kSTRONGLY_TYPED))
           : 0U;
+#endif
   auto network = std::unique_ptr<nvinfer1::INetworkDefinition>(
       builder->createNetworkV2(net_flags));
   if (!network) return false;
@@ -188,6 +255,11 @@ static bool build_engine(const std::string &onnx_path,
   const bool full_fp32 = type == "layout" && detail::read_layout_fp32();
   if (full_fp32)
     std::cout << "[TRT] layout precision: FP32\n";
+#if NV_TENSORRT_MAJOR >= 11
+  if (!quantized && !full_fp32 &&
+      !mixed_precision(*network, type == "layout" && network->getNbOutputs() == 6,
+                       storage)) return false;
+#else
   if (!strongly_typed && !full_fp32)
     config->setFlag(nvinfer1::BuilderFlag::kFP16);
   // PP-DocLayoutV4 is told apart by its six-output contract, not the filename,
@@ -197,6 +269,7 @@ static bool build_engine(const std::string &onnx_path,
                  "transformer math\n";
     keep_transformer_math_fp32(*network);
   }
+#endif
   // TRT_OPT_LEVEL: 0..5, default 5. Lower trades runtime perf for build time.
   const int opt_level = detail::read_trt_opt_level();
   config->setBuilderOptimizationLevel(opt_level);
