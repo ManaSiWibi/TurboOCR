@@ -32,6 +32,33 @@ if [[ -n "${SELECTED_SCRIPT}" ]] && grep -qw "${SELECTED_SCRIPT}" <<<"${RETAINED
   fi
 fi
 
+# LAYOUT_MODEL=v4 fetches PP-DocLayoutV4 (not baked into the image) on first
+# start and keeps it in the cache volume. The revision is pinned: a later
+# upstream re-export is a different graph. LAYOUT_V4_URL points at a mirror of
+# the same file. An explicit LAYOUT_ONNX that already exists is used as is.
+if [[ "${LAYOUT_MODEL:-}" == "v4" ]]; then
+  LAYOUT_ONNX="${LAYOUT_ONNX:-/home/ocr/.cache/turbo-ocr/models/layout_v4.onnx}"
+  export LAYOUT_ONNX
+  if [[ ! -f "$LAYOUT_ONNX" ]]; then
+    url="${LAYOUT_V4_URL:-https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/2dcf3d368d857a759e1456131bf820bbad009164/inference.onnx}"
+    sha=88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a
+    echo "[entrypoint] downloading PP-DocLayoutV4 (137 MB) from $url"
+    mkdir -p "$(dirname "$LAYOUT_ONNX")"
+    part="${LAYOUT_ONNX}.part"
+    if ! wget -nv --tries=3 --timeout=60 --retry-connrefused "$url" -O "$part" \
+        || ! echo "$sha  $part" | sha256sum -c --status; then
+      rm -f "$part"
+      echo "[entrypoint] FATAL: PP-DocLayoutV4 download failed or checksum mismatch" >&2
+      exit 1
+    fi
+    mv "$part" "$LAYOUT_ONNX"
+    chmod 0644 "$LAYOUT_ONNX"
+  fi
+elif [[ -n "${LAYOUT_MODEL:-}" ]]; then
+  echo "[entrypoint] FATAL: LAYOUT_MODEL must be 'v4' or unset (got: '$LAYOUT_MODEL')" >&2
+  exit 1
+fi
+
 # Fail fast when a layout model is named explicitly (PP-DocLayoutV3 or V4):
 # the server would otherwise come up healthy and only fail on the first request
 # that needs layout. Unset keeps the server default.

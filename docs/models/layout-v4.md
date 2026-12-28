@@ -26,8 +26,21 @@ does not exist, instead of starting healthy and failing on the first request
 that needs layout. Leaving it unset keeps the server default
 (`models/layout/layout.onnx`).
 
-`docker-compose.v4.yml` is a complete example: V4 model, its own `trt-cache`
-volume and separate host ports, so it can run beside the V3 deployment.
+`LAYOUT_MODEL=v4` makes the container download the tested export on first start
+(SHA-256 checked) into its cache volume, so no file has to be mounted. Set
+`LAYOUT_V4_URL` to use a mirror of the same file.
+
+`docker-compose.v4.yml` runs the published image this way. It needs a NVIDIA GPU
+with the NVIDIA Container Toolkit; the first start also builds the TensorRT
+engines and takes several minutes:
+
+```bash
+docker compose -f docker-compose.v4.yml up -d
+```
+
+It listens on `127.0.0.1:8000` (HTTP) and `:50051` (gRPC). Set `TURBOOCR_BIND`
+to expose it on another address, `TURBOOCR_HTTP_PORT` / `TURBOOCR_GRPC_PORT`
+to change the ports.
 
 ## Output contract
 
