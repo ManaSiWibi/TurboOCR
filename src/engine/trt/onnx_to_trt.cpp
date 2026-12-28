@@ -183,11 +183,16 @@ static bool build_engine(const std::string &onnx_path,
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace_bytes);
   // Strongly-typed networks reject kFP16 — precision is fixed by the graph.
   //
-  if (!strongly_typed)
+  // LAYOUT_PRECISION=fp32 builds the whole layout network in FP32: more VRAM and
+  // slower, for cards with headroom.
+  const bool full_fp32 = type == "layout" && detail::read_layout_fp32();
+  if (full_fp32)
+    std::cout << "[TRT] layout precision: FP32\n";
+  if (!strongly_typed && !full_fp32)
     config->setFlag(nvinfer1::BuilderFlag::kFP16);
   // PP-DocLayoutV4 is told apart by its six-output contract, not the filename,
   // so a renamed or copied V4 graph is still caught.
-  if (type == "layout" && network->getNbOutputs() == 6) {
+  if (type == "layout" && !full_fp32 && network->getNbOutputs() == 6) {
     std::cout << "[TRT] PP-DocLayoutV4 contract: FP16 convolutions, FP32 "
                  "transformer math\n";
     keep_transformer_math_fp32(*network);

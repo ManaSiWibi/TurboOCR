@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <future>
 #include <string>
 #include <utility>
 
@@ -12,6 +13,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 
+#include "turbo_ocr/common/env_utils.h"
 #include "turbo_ocr/common/log/logger.h"
 #include "turbo_ocr/decode/cpu_image_decode.h"
 #include "turbo_ocr/decode/nvjpeg_decoder.h"
@@ -49,9 +51,31 @@ GpuStages load_gpu_stages(const ServerConfig &cfg) {
   // because in-progress builds by sibling replicas are protected by the
   // 60-second min-age window inside the sweeper.
   turbo_ocr::engine::sweep_orphan_engine_temps();
-  s.det_model = turbo_ocr::engine::ensure_trt_engine(cfg.det_onnx, "det");
-  s.rec_model = turbo_ocr::engine::ensure_trt_engine(rec_paths.rec, "rec");
-  s.cls_model = turbo_ocr::engine::ensure_trt_engine(cfg.cls_onnx, "cls");
+  // TRT_PARALLEL_BUILD=1 builds missing engines concurrently, for hosts whose
+  // cache starts empty (rented nodes). Each builder takes its own workspace (up
+  // to 4 GiB), so it needs spare VRAM. Deferred tasks run one by one at get().
+  const auto policy = env::env_enabled("TRT_PARALLEL_BUILD")
+                          ? std::launch::async
+                          : std::launch::deferred;
+  auto engine = [policy](const std::string &onnx, const char *type) {
+    return std::async(policy, [&onnx, type] {
+      return turbo_ocr::engine::ensure_trt_engine(onnx, type);
+    });
+  };
+  const bool build_layout =
+      !cfg.layout_disabled && !(cfg.layout_trt && !cfg.layout_trt->empty());
+  auto det = engine(cfg.det_onnx, "det");
+  auto rec = engine(rec_paths.rec, "rec");
+  auto cls = engine(cfg.cls_onnx, "cls");
+  std::future<std::string> layout;
+  if (build_layout)
+    layout = engine(cfg.layout_onnx, "layout");
+  auto doc_ori = engine(cfg.doc_ori_onnx, "doc_ori");
+  s.det_model = det.get();
+  s.rec_model = rec.get();
+  s.cls_model = cls.get();
+  const std::string layout_engine = build_layout ? layout.get() : std::string{};
+  const std::string doc_ori_engine = doc_ori.get();
   // An explicitly configured CLS_ONNX that fails to resolve must not silently
   // disable orientation handling (only the unset default may soft-disable).
   if (s.cls_model.empty() && cfg.cls_explicit && !cfg.disable_angle_cls) {
@@ -76,7 +100,7 @@ GpuStages load_gpu_stages(const ServerConfig &cfg) {
     } else {
       // Layout ONNX is optional — soft-disable with a warning if missing
       // rather than hard-failing, so installs without layout still serve.
-      s.layout_model = turbo_ocr::engine::ensure_trt_engine(cfg.layout_onnx, "layout");
+      s.layout_model = layout_engine;
       if (s.layout_model.empty()) {
         TOCR_LOG_WARN("Layout model (layout.onnx) not found; layout stage will be disabled");
       } else {
@@ -90,8 +114,7 @@ GpuStages load_gpu_stages(const ServerConfig &cfg) {
   // Document-orientation engine (optional) — powers /ocr/pdf?autorotate=1.
   // Soft-disable if the model is absent: ensure_trt_engine returns "" and
   // autorotate requests are then rejected with AUTOROTATE_DISABLED.
-  s.doc_ori_model =
-      turbo_ocr::engine::ensure_trt_engine(cfg.doc_ori_onnx, "doc_ori");
+  s.doc_ori_model = doc_ori_engine;
   if (s.doc_ori_model.empty())
     TOCR_LOG_WARN("Doc-orientation model (doc_ori.onnx) not found; autorotate disabled");
   else

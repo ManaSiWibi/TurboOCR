@@ -34,6 +34,7 @@ namespace turbo_ocr::engine::detail {
 // instances or with strict cold-start budgets can drop to 3 (build ~3-5×
 // faster, runtime regression typically <5%).
 [[nodiscard]] int read_trt_opt_level();
+bool read_layout_fp32();
 
 // Add the per-model-type optimization profile(s) to config. Returns false on
 // an unexpected input tensor (multi-input models dispatch by name). The rec

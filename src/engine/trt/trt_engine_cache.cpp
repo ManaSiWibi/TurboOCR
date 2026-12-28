@@ -38,6 +38,11 @@ int read_trt_opt_level() {
   return v;
 }
 
+bool read_layout_fp32() {
+  static const bool v = env::env_or("LAYOUT_PRECISION", "") == "fp32";
+  return v;
+}
+
 } // namespace detail
 
 std::string get_engine_cache_dir() {
@@ -121,7 +126,7 @@ std::string get_cached_engine_path(const std::string &onnx_path,
   // Layout precision/profile rules changed for PP-DocLayoutV4 (mixed precision,
   // batch 1): never reuse an engine cached under the previous rules.
   if (type == "layout")
-    key += ":mp1";
+    key += detail::read_layout_fp32() ? ":fp32" : ":mp1";
   // TRT_OPT_LEVEL changes which kernels TensorRT picks, so the produced
   // engine differs. Operators that toggle the level get separate cached
   // engines instead of silently reusing a stale one.

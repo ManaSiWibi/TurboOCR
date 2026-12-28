@@ -260,6 +260,8 @@ Common ones:
 | Variable | Default | Description |
 |---|---|---|
 | `OCR_MODEL` | `tiny` | `tiny` / `small` / `medium`, or a PP-OCRv5 script model |
+| `LAYOUT_PRECISION` | unset | `fp32` builds the layout engine fully in FP32 (more VRAM, slower); unset keeps FP16 (mixed for V4) |
+| `TRT_PARALLEL_BUILD` | `0` | `1` builds missing TensorRT engines concurrently; needs spare VRAM |
 | `DISABLE_LAYOUT` | `0` | `1` skips the layout model (~300–500 MB VRAM) |
 | `LAYOUT_MERGE_MODE` | `all` | Nested-box policy: `all` (keep every box) / `outer` (outer regions only) / `inner` (innermost only). Old `large`/`small`/`union` accepted as aliases. |
 | `LAYOUT_KEEP_NESTED_CHILDREN` | `0` | Only affects `outer`/`inner` modes: `1` still keeps the model's nested child regions (`figure_title`, `footnote`, `formula_number`, `paragraph_title`) instead of dropping them inside a parent. Formulas are always kept; no effect under default `all`. |
