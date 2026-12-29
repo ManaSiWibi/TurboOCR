@@ -13,7 +13,7 @@ services:
       dockerfile: docker/Dockerfile.gpu
       target: slim
       args:
-        APP_IMAGE: ${TURBOOCR_IMAGE:-ghcr.io/manasiwibi/turboocr:v4-app-24ef85d}
+        APP_IMAGE: ${TURBOOCR_IMAGE:-ghcr.io/manasiwibi/turboocr:v4-app-61c1bb1}
     restart: unless-stopped
     entrypoint: ["/app/scripts/entrypoint.sh"]
     command: ["./build/turboocr-server"]

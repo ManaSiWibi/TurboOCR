@@ -31,7 +31,7 @@ that needs layout. Leaving it unset keeps the server default
 `LAYOUT_V4_URL` to use a mirror of the same file.
 
 Use a checkout of this repository, Docker Compose with BuildKit, and an NVIDIA
-GPU with the NVIDIA Container Toolkit. The GHCR `v4-app-24ef85d` artifact is
+GPU with the NVIDIA Container Toolkit. The GHCR `v4-app-61c1bb1` artifact is
 not a standalone image. Compose downloads the runtime dependencies locally
 (including the large NVIDIA builder), then keeps only runtime files in the
 service image. The first build needs substantial disk space and network access.
