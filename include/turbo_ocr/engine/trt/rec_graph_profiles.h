@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstdlib>
+#include <span>
+#include <string_view>
+
 namespace turbo_ocr::engine {
 
 // Static (batch, width) shapes that get a dedicated TRT optimization profile
@@ -21,7 +25,14 @@ inline constexpr RecGraphProfile kRecGraphProfiles[] = {
     {8, 1600},
     {8, 4000},
 };
-inline constexpr int kNumRecGraphProfiles =
-    static_cast<int>(sizeof(kRecGraphProfiles) / sizeof(kRecGraphProfiles[0]));
+// Compact is a prefix so profile indices also work with a prebuilt full plan.
+inline std::span<const RecGraphProfile> rec_graph_profiles() {
+  static const auto profiles = [] {
+    std::span<const RecGraphProfile> all{kRecGraphProfiles};
+    const char *mode = std::getenv("TURBO_OCR_CUDA_GRAPH_MODE");
+    return mode && std::string_view(mode) == "compact" ? all.first(6) : all;
+  }();
+  return profiles;
+}
 
 } // namespace turbo_ocr::engine

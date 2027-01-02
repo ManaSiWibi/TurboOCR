@@ -55,7 +55,7 @@ bool add_optimization_profiles(nvinfer1::IBuilder &builder,
     // the default rec engine (and its cache key) is unchanged from baseline.
     if (TrtEngine::graphs_enabled()) {
       config.addOptimizationProfile(profile);
-      for (const auto &gp : kRecGraphProfiles) {
+      for (const auto &gp : rec_graph_profiles()) {
         auto *p = builder.createOptimizationProfile();
         const nvinfer1::Dims4 d{gp.batch, 3, 48, gp.width};
         p->setDimensions(input->getName(), nvinfer1::OptProfileSelector::kMIN, d);

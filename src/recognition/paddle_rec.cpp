@@ -62,7 +62,7 @@ void PaddleRec::infer_bucket(int cur_batch, int imgW, cudaStream_t stream,
   // dynamic profile instead.
   if (graphs_baked_) {
     int best = -1;
-    for (int i = 0; i < engine::kNumRecGraphProfiles; ++i) {
+    for (int i = 0; i < static_cast<int>(baked_slots_.size()); ++i) {
       const auto &gp = engine::kRecGraphProfiles[i];
       if (gp.width != imgW || gp.batch < cur_batch)
         continue;
@@ -178,7 +178,9 @@ void PaddleRec::bake_graphs(cudaStream_t stream) {
   allocate_buffers();
   // Engines cached before the static-profile builder change have only the
   // dynamic profile — every batch then takes the plain-enqueue fallback.
-  if (engine_->num_profiles() < 1 + engine::kNumRecGraphProfiles)
+  const auto profiles = engine::rec_graph_profiles();
+  const int count = static_cast<int>(profiles.size());
+  if (engine_->num_profiles() < 1 + count)
     return;
   // Bake-time executions read whatever is in the input buffer; zero it so
   // they run on well-formed values.
@@ -186,10 +188,10 @@ void PaddleRec::bake_graphs(cudaStream_t stream) {
                              static_cast<size_t>(rec_batch_num_) * 3 *
                                  rec_image_h_ * kMaxRecWidth * sizeof(float),
                              stream));
-  baked_slots_.assign(engine::kNumRecGraphProfiles, {});
+  baked_slots_.assign(profiles.size(), {});
   int baked = 0;
-  for (int i = 0; i < engine::kNumRecGraphProfiles; ++i) {
-    const auto &gp = engine::kRecGraphProfiles[i];
+  for (int i = 0; i < count; ++i) {
+    const auto &gp = profiles[i];
     // d_batch_input_/d_output_ are sized for rec_batch_num_ rows; baking a
     // larger profile would run (and write) past them. Holds by construction
     // today (max profile batch == default 32) — guard it so a future profile

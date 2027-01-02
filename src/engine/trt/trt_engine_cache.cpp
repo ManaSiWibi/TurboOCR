@@ -5,6 +5,7 @@
 #include "turbo_ocr/common/cuda/cuda_check.h"
 #include "turbo_ocr/detection/det_config.h"
 #include "turbo_ocr/engine/trt/trt_engine.h"
+#include "turbo_ocr/engine/trt/rec_graph_profiles.h"
 #include "turbo_ocr/common/env_utils.h"
 #include "engine_internal.h"
 
@@ -123,7 +124,7 @@ std::string get_cached_engine_path(const std::string &onnx_path,
   // single-profile cache key, so existing cached engines are reused as-is and
   // no rebuild is triggered on upgrade.
   if (type == "rec" && TrtEngine::graphs_enabled())
-    key += ":gp12aux0";
+    key += ":gp" + std::to_string(rec_graph_profiles().size()) + "aux0";
   // Layout precision/profile rules changed for PP-DocLayoutV4 (mixed precision,
   // batch 1): never reuse an engine cached under the previous rules.
   if (type == "layout")
