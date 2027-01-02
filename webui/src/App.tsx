@@ -141,7 +141,7 @@ export default function App() {
       if (!raster || ocrDone.current.has(p.id)) continue;
       ocrDone.current.add(p.id);
       setResults((r) => ({ ...r, [p.id]: { status: "running", response: r[p.id]?.response ?? null } }));
-      runOcr(raster.bytes, "image/png", opts)
+      runOcr(raster.bytes, sniffImageType(raster.bytes), opts)
         .then(({ response, elapsedMs }) =>
           setResults((r) => ({ ...r, [p.id]: { status: "done", response, elapsedMs } })),
         )

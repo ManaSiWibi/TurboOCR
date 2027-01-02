@@ -1,5 +1,5 @@
 import { pdfjsLib } from "./pdfjs";
-import { canvasToPng, loadImage } from "./raster";
+import { canvasToJpeg, canvasToPng, loadImage } from "./raster";
 
 export interface RenderedRaster {
   url: string;
@@ -33,10 +33,10 @@ function isPdf(file: File, head: Uint8Array): boolean {
 export async function openDoc(file: File): Promise<DocSource> {
   const buf = await file.arrayBuffer();
   const head = new Uint8Array(buf.slice(0, 5));
-  return isPdf(file, head) ? openPdf(file, buf) : openImage(file, buf);
+  return isPdf(file, head) ? openPdf(file, buf) : openImage(file, buf, head);
 }
 
-async function openImage(file: File, buf: ArrayBuffer): Promise<DocSource> {
+async function openImage(file: File, buf: ArrayBuffer, head: Uint8Array): Promise<DocSource> {
   const objectUrl = URL.createObjectURL(new Blob([buf], { type: file.type || "image/png" }));
   const img = await loadImage(objectUrl);
   const w = img.naturalWidth;
@@ -48,13 +48,21 @@ async function openImage(file: File, buf: ArrayBuffer): Promise<DocSource> {
     pageSizes: [{ w, h }],
     renderPage: async () => {
       if (cached) return cached;
+      // A PNG uploads as is. Everything else becomes JPEG: a PNG of a photo or
+      // scan is many times larger than its source.
+      if (head[0] === 0x89 && head[1] === 0x50) {
+        cached = { bytes: buf, url: URL.createObjectURL(new Blob([buf], { type: "image/png" })) };
+        return cached;
+      }
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no 2d canvas context");
+      ctx.fillStyle = "#fff"; // JPEG has no alpha; transparent would turn black
+      ctx.fillRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0);
-      cached = await canvasToPng(canvas);
+      cached = await canvasToJpeg(canvas);
       return cached;
     },
     destroy: () => URL.revokeObjectURL(objectUrl),
