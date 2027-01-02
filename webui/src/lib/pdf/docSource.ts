@@ -88,15 +88,13 @@ async function openPdf(file: File, buf: ArrayBuffer): Promise<DocSource> {
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(vp.width);
       canvas.height = Math.ceil(vp.height);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no 2d canvas context");
-      await p.render({ canvasContext: ctx, viewport: vp }).promise;
+      await p.render({ canvas, viewport: vp }).promise;
       const r = await canvasToPng(canvas);
       p.cleanup();
       return r;
     },
     destroy: () => {
-      void pdf.destroy();
+      void pdf.loadingTask.destroy();
     },
   };
 }
